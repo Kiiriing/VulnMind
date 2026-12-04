@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, text
+
+from app.api import auth, findings, projects, scans, usage
+from app.api import settings as settings_api
+from app.core.config import settings
+from app.core.db import init_db, session_scope
+from app.core.security import hash_password
+from app.models import SCAN_QUEUED, Scan, User, utcnow
+from app.services.sandbox import sandbox
+from app.worker import run_workers, worker_status
+
+
+def _seed_admin() -> None:
+    with session_scope() as session:
+        if session.query(User).count() == 0:
+            session.add(
+                User(
+                    email=settings.admin_email.strip().lower(),
+                    name="管理员",
+                    password_hash=hash_password(settings.admin_password),
+                )
+            )
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    _seed_admin()
+    stop_event = threading.Event()
+    app.state.worker_stop = stop_event
+    if settings.inline_worker:
+        run_workers(stop_event, settings.worker_concurrency)
+    print("[vulnhunter] api ready, sandbox={}".format(sandbox.active_mode()), flush=True)
+    if not sandbox.docker_available():
+        print("[vulnhunter] docker not detected: tools fall back to local binaries", flush=True)
+    yield
+    stop_event.set()
+
+
+app = FastAPI(
+    title="VulnHunter AI",
+    version="0.1.0",
+    description="自主安全审查与补丁工作台",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins or ["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
+)
+
+app.include_router(auth.router)
+app.include_router(projects.router)
+app.include_router(scans.router)
+app.include_router(findings.router)
+app.include_router(settings_api.router)
+app.include_router(usage.router)
+
+
+@app.get("/api/health")
+def health() -> dict:
+    """存活探针：进程能响应即返回 200，不因业务降级而重启容器。"""
+    payload, _ready = _health_snapshot()
+    return payload
+
+
+@app.get("/api/health/ready")
+def readiness() -> JSONResponse:
+    """就绪探针：数据库、队列消费与积压等待任一异常时返回 503。"""
+    payload, ready = _health_snapshot()
+    payload["status"] = "ok" if ready else "degraded"
+    return JSONResponse(payload, status_code=200 if ready else 503)
+
+
+def _health_snapshot():
+    db_ok = True
+    queue_pending = 0
+    oldest_wait = None
+    try:
+        with session_scope() as session:
+            session.execute(text("SELECT 1"))
+            queue_pending = int(
+                session.query(func.count(Scan.id)).filter(Scan.status == SCAN_QUEUED).scalar() or 0
+            )
+            oldest = (
+                session.query(func.min(Scan.created_at)).filter(Scan.status == SCAN_QUEUED).scalar()
+            )
+            if oldest is not None:
+                naive = oldest.replace(tzinfo=None) if getattr(oldest, "tzinfo", None) else oldest
+                oldest_wait = round(max(0.0, (utcnow() - naive).total_seconds()), 1)
+    except Exception:
+        db_ok = False
+    info = sandbox.status()
+    worker = worker_status()
+    # 只有 API 进程内嵌 Worker 时才能确认消费者是否存活；独立 Worker 容器由编排层负责。
+    consumer_stalled = settings.inline_worker and queue_pending > 0 and not worker["alive"]
+    queue_stuck = (
+        oldest_wait is not None and oldest_wait > settings.worker_stale_seconds * 4
+    )
+    ready = db_ok and not consumer_stalled and not queue_stuck
+    payload = {
+        "status": "ok" if ready else "degraded",
+        "database": "ok" if db_ok else "error",
+        "sandbox": info,
+        "model_protocol": "openai-compatible",
+        "version": app.version,
+        "queue": {
+            "pending": queue_pending,
+            "oldest_wait_seconds": oldest_wait,
+            "consumer_ok": worker["alive"] if settings.inline_worker else None,
+            "worker_alive": worker["alive"],
+            "worker_concurrency": worker["concurrency"],
+        },
+    }
+    return payload, ready
+
+
+dist = settings.frontend_dist
+if dist is not None and (Path(dist) / "index.html").exists():
+    assets = Path(dist) / "assets"
+    if assets.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        candidate = Path(dist) / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(Path(dist) / "index.html"))

@@ -1,0 +1,107 @@
+name: vulnhunter
+
+x-backend-env: &backend-env
+  VULNHUNTER_ENV: production
+  VULNHUNTER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vulnhunter}:${POSTGRES_PASSWORD:-vulnhunter}@postgres:5432/${POSTGRES_DB:-vulnhunter}
+  VULNHUNTER_SECRET_KEY: ${VULNHUNTER_SECRET_KEY:-please-change-this-secret}
+  VULNHUNTER_DATA_DIR: /data
+  VULNHUNTER_ADMIN_EMAIL: ${VULNHUNTER_ADMIN_EMAIL:-admin@vulnhunter.local}
+  VULNHUNTER_ADMIN_PASSWORD: ${VULNHUNTER_ADMIN_PASSWORD:-admin12345}
+  VULNHUNTER_INLINE_WORKER: "0"
+  VULNHUNTER_SANDBOX_MODE: docker
+  VULNHUNTER_SANDBOX_IMAGE: vulnhunter/sandbox:latest
+  VULNHUNTER_SANDBOX_NETWORK: vulnhunter-scan
+  VULNHUNTER_ALLOW_PRIVATE_TARGETS: "0"
+  VULNHUNTER_CORS_ORIGINS: ""
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: vulnhunter/backend:0.1.0
+  volumes:
+    - artifacts:/data
+    - /var/run/docker.sock:/var/run/docker.sock
+  networks:
+    - default
+    - scan
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-vulnhunter}
+      POSTGRES_USER: ${POSTGRES_USER:-vulnhunter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vulnhunter}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vulnhunter} -d ${POSTGRES_DB:-vulnhunter}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - default
+
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health/ready >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ./frontend
+    image: vulnhunter/web:0.1.0
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_started
+    networks:
+      - default
+
+  # 仅用于构建沙箱镜像：docker compose --profile tools build sandbox
+  sandbox:
+    image: vulnhunter/sandbox:latest
+    build:
+      context: ./sandbox
+    profiles: ["tools"]
+    entrypoint: ["true"]
+    networks:
+      - scan
+
+networks:
+  default:
+  scan:
+    name: vulnhunter-scan
+    driver: bridge
+
+volumes:
+  pgdata:
+  artifacts:
