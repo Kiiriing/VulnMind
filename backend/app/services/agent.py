@@ -50,6 +50,7 @@ from app.services.tools_registry import (
 )
 
 logger = logging.getLogger(__name__)
+terminal_logger = logging.getLogger("vulnhunter.terminal")
 
 SYSTEM_PROMPT = """你是 VulnHunter AI 的自主安全审查代理，在隔离沙箱中代表已获授权的资产所有者工作。
 
@@ -545,11 +546,49 @@ class ScanRunner:
         )
 
     # ------------------------------------------------------------------ tool execution
+    def _log_terminal_output(
+        self,
+        step: int,
+        tool: str,
+        command: str,
+        status: str,
+        exit_code: Optional[int],
+        duration_ms: Optional[int],
+        stdout: str,
+        stderr: str,
+        note: str = "",
+    ) -> None:
+        """把 Agent 终端展示的命令、标准输出、标准错误与状态完整写入日志。"""
+        status_label = TOOL_STATUS_LABELS.get(status, status)
+        lines = [
+            "终端输出：scan={} step={} tool={}".format(self.scan_id, step, tool),
+            "$ {}".format(command or "builtin:{}".format(tool)),
+            "状态={} ({}) 退出码={} 耗时={}".format(
+                status_label,
+                status,
+                exit_code if exit_code is not None else "未记录",
+                "{} ms".format(duration_ms) if duration_ms is not None else "未记录",
+            ),
+        ]
+        if note:
+            lines.append("说明={}".format(note))
+        lines.append("[stdout]\n{}".format(stdout if stdout else "（空）"))
+        lines.append("[stderr]\n{}".format(stderr if stderr else "（空）"))
+        terminal_logger.info("\n".join(lines))
+
     def _execute_tool(self, spec: ToolSpec, raw_args: Dict[str, Any], step: int) -> str:
         try:
             args = validate_args(spec, raw_args)
         except (ToolArgError, TargetRejected) as exc:
             message = "参数校验失败：{}".format(exc)
+            terminal_logger.warning(
+                "终端调用失败：scan=%s step=%s tool=%s error=%s args=%s",
+                self.scan_id,
+                step,
+                spec.name,
+                message,
+                json.dumps(raw_args, ensure_ascii=False)[:1000],
+            )
             self._emit("warning", "{} · {}".format(spec.display_name, message), {})
             return "[{}] {}\n请修正参数后重试。".format(spec.name, message)
 
@@ -557,6 +596,7 @@ class ScanRunner:
             started_at = utcnow()
             output = self._run_builtin(spec, args)
             self.tools_run.append(spec.name)
+            duration_ms = int((utcnow() - started_at).total_seconds() * 1000)
             self.session.add(
                 ScanStep(
                     scan_id=self.scan_id,
@@ -568,10 +608,20 @@ class ScanRunner:
                     exit_code=0,
                     output=output[: settings.tool_output_limit],
                     stderr="",
-                    duration_ms=int((utcnow() - started_at).total_seconds() * 1000),
+                    duration_ms=duration_ms,
                 )
             )
             self.session.commit()
+            self._log_terminal_output(
+                step,
+                spec.name,
+                "builtin:{}".format(spec.name),
+                "completed",
+                0,
+                duration_ms,
+                output,
+                "",
+            )
             self._emit(
                 "tool",
                 "{} 完成".format(spec.display_name),
@@ -582,6 +632,14 @@ class ScanRunner:
         try:
             argv = build_argv(spec, args)
         except (ToolArgError, TargetRejected) as exc:
+            terminal_logger.warning(
+                "终端命令构建失败：scan=%s step=%s tool=%s error=%s args=%s",
+                self.scan_id,
+                step,
+                spec.name,
+                exc,
+                json.dumps(args, ensure_ascii=False)[:1000],
+            )
             return "[{}] 参数校验失败：{}".format(spec.name, exc)
 
         self._emit("tool", "运行 {}：{}".format(spec.display_name, " ".join(argv)[:240]), {"tool": spec.name, "argv": argv})
@@ -594,12 +652,13 @@ class ScanRunner:
             scan_key=self.scan_id,
         )
         status, detail = _classify_tool_result(spec.name, result)
+        command_text = " ".join(result.command)
         record = ScanStep(
             scan_id=self.scan_id,
             seq=step,
             tool=spec.name,
             args=args,
-            command=" ".join(result.command),
+            command=command_text,
             status=status,
             exit_code=result.exit_code,
             output=result.stdout[: settings.tool_output_limit],
@@ -609,6 +668,18 @@ class ScanRunner:
         self.session.add(record)
         self.session.commit()
         self.tools_run.append(spec.name)
+        note_parts = list(dict.fromkeys(part for part in (detail, result.note) if part))
+        self._log_terminal_output(
+            step,
+            spec.name,
+            command_text,
+            status,
+            result.exit_code,
+            result.duration_ms,
+            result.stdout,
+            result.stderr,
+            "；".join(note_parts),
+        )
 
         status_label = TOOL_STATUS_LABELS.get(status, status)
         summary = "状态 {} · 退出码 {} · 耗时 {} ms".format(
