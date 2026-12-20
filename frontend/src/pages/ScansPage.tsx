@@ -3,14 +3,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { Scan } from "../api/types";
-import { NewScanDialog } from "../components/NewScanDialog";
 import { EmptyState, PageHeader } from "../components/PageHeader";
 import { Modal, ScanStatusChip } from "../components/ui";
 import { useToast } from "../lib/context";
-import { SCAN_STATUS_LABEL, formatDateTime, shortId, truncate } from "../lib/format";
+import { useAccount } from "../lib/account";
+import { formatDateTime, scanStatusLabel, shortId, truncate } from "../lib/format";
 
 export default function ScansPage() {
-  const [dialogOpen, setDialogOpen] = useState(false);
+  const { t, language } = useAccount();
   const [deleteTarget, setDeleteTarget] = useState<Scan | null>(null);
   const navigate = useNavigate();
   const toast = useToast();
@@ -30,7 +30,7 @@ export default function ScansPage() {
     mutationFn: async (input: { id: string; kind: "cancel" | "retry" }) =>
       input.kind === "cancel" ? api.scans.cancel(input.id) : api.scans.retry(input.id),
     onSuccess: () => {
-      toast.push("任务状态已更新", "success");
+      toast.push(t("scans.toast_updated"), "success");
       queryClient.invalidateQueries({ queryKey: ["scans"] });
     },
     onError: (err: Error) => toast.push(err.message, "error"),
@@ -39,7 +39,7 @@ export default function ScansPage() {
   const remove = useMutation({
     mutationFn: (id: string) => api.scans.remove(id),
     onSuccess: () => {
-      toast.push("审查任务已删除", "success");
+      toast.push(t("scans.toast_deleted"), "success");
       setDeleteTarget(null);
       queryClient.invalidateQueries({ queryKey: ["scans"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
@@ -54,35 +54,35 @@ export default function ScansPage() {
   return (
     <div className="page page-fill">
       <PageHeader
-        title="审查任务"
-        subtitle="每次审查绑定一个网页快照或源码快照；刷新页面不会丢失进度。"
+        title={t("scans.title")}
+        subtitle={t("scans.subtitle")}
         actions={
-          <button className="btn btn-primary" onClick={() => setDialogOpen(true)}>
-            + 新建审查
-          </button>
+          <Link className="btn btn-primary" to="/agent?new=1">
+            {t("scans.new")}
+          </Link>
         }
       />
 
       <div className="stat-grid">
         <div className="stat">
           <div className="stat-value">{data?.scans ?? "-"}</div>
-          <div className="stat-label">审查任务</div>
+          <div className="stat-label">{t("scans.stat.scans")}</div>
         </div>
         <div className="stat">
           <div className="stat-value">{data?.findings_open ?? "-"}</div>
-          <div className="stat-label">待处理问题</div>
+          <div className="stat-label">{t("scans.stat.open")}</div>
         </div>
         <div className="stat">
           <div className="stat-value">{data?.critical_high ?? "-"}</div>
-          <div className="stat-label">严重 / 高危</div>
+          <div className="stat-label">{t("scans.stat.critical_high")}</div>
         </div>
         <div className="stat">
           <div className="stat-value">{data?.patches_pending ?? "-"}</div>
-          <div className="stat-label">待审阅补丁</div>
+          <div className="stat-label">{t("scans.stat.patches_pending")}</div>
         </div>
         <div className="stat">
           <div className="stat-value">{data?.sources ?? "-"}</div>
-          <div className="stat-label">源码版本</div>
+          <div className="stat-label">{t("scans.stat.sources")}</div>
         </div>
       </div>
 
@@ -90,14 +90,14 @@ export default function ScansPage() {
         <table className="data-table">
           <thead>
             <tr>
-              <th style={{ paddingLeft: 18 }}>任务 / 目标</th>
-              <th>模式</th>
-              <th>状态</th>
-              <th style={{ width: 140 }}>进度</th>
-              <th>问题</th>
-              <th>模型</th>
-              <th>创建时间</th>
-              <th style={{ textAlign: "right", paddingRight: 18 }}>操作</th>
+              <th style={{ paddingLeft: 18 }}>{t("scans.th.task")}</th>
+              <th>{t("scans.th.mode")}</th>
+              <th>{t("scans.th.status")}</th>
+              <th style={{ width: 140 }}>{t("scans.th.progress")}</th>
+              <th>{t("scans.th.findings")}</th>
+              <th>{t("scans.th.model")}</th>
+              <th>{t("scans.th.created")}</th>
+              <th style={{ textAlign: "right", paddingRight: 18 }}>{t("scans.th.actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -107,36 +107,39 @@ export default function ScansPage() {
                 className="row-clickable"
                 onClick={() => navigate(`/scans/${scan.id}`)}
               >
-                <td style={{ paddingLeft: 18 }}>
+                <td style={{ paddingLeft: 18 }} data-label={t("scans.th.task")}>
                   <Link to={`/scans/${scan.id}`} className="strong cell-clip" style={{ maxWidth: 360 }}>
-                    {scan.mode === "web" ? scan.target_url : `源码版本 ${shortId(scan.source_version_id ?? "")}`}
+                    {scan.mode === "web"
+                      ? scan.target_url
+                      : t("scans.source_version", { id: shortId(scan.source_version_id ?? "") })}
                   </Link>
                   <div className="muted-2 mono wrap" style={{ fontSize: 10.5 }}>
-                    {shortId(scan.id)} · {truncate(scan.objective || "默认检查", 60)}
+                    {shortId(scan.id)} · {truncate(scan.objective || t("scans.default_objective"), 60)}
                   </div>
                 </td>
-                <td>{scan.mode === "web" ? "网址" : "源码"}</td>
-                <td>
+                <td data-label={t("scans.th.mode")}>{t(scan.mode === "web" ? "scans.mode.web" : "scans.mode.source")}</td>
+                <td data-label={t("scans.th.status")}>
                   <ScanStatusChip status={scan.status} />
-                  {scan.stage && scan.stage !== SCAN_STATUS_LABEL[scan.status] ? (
+                  {scan.stage && scan.stage !== scanStatusLabel(scan.status) ? (
                     <div className="muted-2" style={{ fontSize: 10.5, marginTop: 3 }}>
                       {scan.stage}
                     </div>
                   ) : null}
                 </td>
-                <td>
+                <td data-label={t("scans.th.progress")}>
                   <div className="progress">
                     <span style={{ width: `${Math.max(2, scan.progress)}%` }} />
                   </div>
                   <div className="muted-2" style={{ fontSize: 10.5, marginTop: 4 }}>
-                    {scan.progress}% · {scan.steps_used} 次工具
+                    {t("scans.progress_detail", { progress: scan.progress, steps: scan.steps_used })}
                   </div>
                 </td>
-                <td>{scan.finding_count}</td>
-                <td className="muted">{scan.model || "未使用模型"}</td>
-                <td className="muted">{formatDateTime(scan.created_at)}</td>
+                <td data-label={t("scans.th.findings")}>{scan.finding_count}</td>
+                <td className="muted" data-label={t("scans.th.model")}>{scan.model || t("scans.no_model")}</td>
+                <td className="muted" data-label={t("scans.th.created")}>{formatDateTime(scan.created_at, language)}</td>
                 <td
                   style={{ textAlign: "right", paddingRight: 18, whiteSpace: "nowrap" }}
+                  data-label={t("scans.th.actions")}
                   onClick={(event) => event.stopPropagation()}
                 >
                   {scan.status === "running" || scan.status === "queued" ? (
@@ -144,14 +147,14 @@ export default function ScansPage() {
                       className="btn btn-sm btn-danger"
                       onClick={() => action.mutate({ id: scan.id, kind: "cancel" })}
                     >
-                      取消
+                      {t("scans.cancel")}
                     </button>
                   ) : (
                     <button
                       className="btn btn-sm btn-ghost"
                       onClick={() => action.mutate({ id: scan.id, kind: "retry" })}
                     >
-                      重跑
+                      {t("scans.retry")}
                     </button>
                   )}
                   <button
@@ -160,12 +163,12 @@ export default function ScansPage() {
                     disabled={scan.status === "running" || scan.status === "queued"}
                     title={
                       scan.status === "running" || scan.status === "queued"
-                        ? "运行中的任务请先取消再删除"
-                        : "删除任务"
+                        ? t("scans.delete_blocked_running")
+                        : t("scans.delete_title")
                     }
                     onClick={() => setDeleteTarget(scan)}
                   >
-                    删除
+                    {t("scans.delete")}
                   </button>
                 </td>
               </tr>
@@ -173,13 +176,13 @@ export default function ScansPage() {
           </tbody>
         </table>
         {!scans.isLoading && !(scans.data ?? []).length ? (
-          <EmptyState title="还没有审查任务" hint="从一个网址或源码 ZIP 开始，Agent 会在沙箱中完成检查。" />
+          <EmptyState title={t("scans.empty_title")} hint={t("scans.empty_hint")} />
         ) : null}
       </div>
 
       {deleteTarget ? (
         <Modal
-          title="删除审查任务"
+          title={t("scans.delete_modal_title")}
           onClose={() => {
             if (!remove.isPending) setDeleteTarget(null);
           }}
@@ -190,7 +193,7 @@ export default function ScansPage() {
                 disabled={remove.isPending}
                 onClick={() => setDeleteTarget(null)}
               >
-                取消
+                {t("common.cancel")}
               </button>
               <button
                 className="btn btn-danger"
@@ -198,36 +201,29 @@ export default function ScansPage() {
                 onClick={() => remove.mutate(deleteTarget.id)}
               >
                 {remove.isPending ? <span className="spinner" /> : null}
-                确认删除
+                {t("scans.confirm_delete")}
               </button>
             </>
           }
         >
           <p style={{ marginTop: 0 }}>
-            确定删除任务 {shortId(deleteTarget.id)}（
-            {deleteTarget.mode === "web"
-              ? deleteTarget.target_url
-              : `源码版本 ${shortId(deleteTarget.source_version_id ?? "")}`}
-            ）吗？
+            {t("scans.delete_question", {
+              id: shortId(deleteTarget.id),
+              target:
+                deleteTarget.mode === "web"
+                  ? deleteTarget.target_url ?? "-"
+                  : t("scans.source_version", { id: shortId(deleteTarget.source_version_id ?? "") }),
+            })}
           </p>
           {deleteTarget.finding_count > 0 ? (
             <div className="hint-box">
-              该任务产生的 {deleteTarget.finding_count} 个问题，以及相关问题下的补丁、验证记录都会一并删除，操作不可撤销。
+              {t("scans.delete_hint_findings", { count: deleteTarget.finding_count })}
             </div>
           ) : (
-            <div className="hint-box">任务的执行步骤与事件记录会被一并删除，操作不可撤销。</div>
+            <div className="hint-box">{t("scans.delete_hint_steps")}</div>
           )}
         </Modal>
       ) : null}
-
-      <NewScanDialog
-        open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
-        onCreated={() => {
-          queryClient.invalidateQueries({ queryKey: ["scans"] });
-          queryClient.invalidateQueries({ queryKey: ["overview"] });
-        }}
-      />
     </div>
   );
 }

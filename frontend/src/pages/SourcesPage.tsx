@@ -18,14 +18,15 @@ import { Collapse } from "../components/Collapse";
 import { EmptyState, PageHeader } from "../components/PageHeader";
 import { Modal, Select } from "../components/ui";
 import { useToast } from "../lib/context";
+import { useAccount } from "../lib/account";
 import { formatBytes, formatDateTime, shortId } from "../lib/format";
 
-const MAX_UPLOAD_MB = 100;
+const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 
 type TreeNode =
   | { kind: "folder"; name: string; path: string; children: TreeNode[] }
-  | { kind: "file"; name: string; path: string; size: number; language: string };
+  | { kind: "file"; name: string; path: string; size: number };
 
 type TreeFolder = Extract<TreeNode, { kind: "folder" }>;
 
@@ -62,7 +63,6 @@ function buildTree(files: SourceFile[]): TreeNode[] {
       name: parts[parts.length - 1] ?? file.path,
       path: file.path,
       size: file.size,
-      language: file.language,
     });
   }
   return sortNodes(root.children);
@@ -70,6 +70,7 @@ function buildTree(files: SourceFile[]): TreeNode[] {
 
 
 export default function SourcesPage() {
+  const { t, language } = useAccount();
   const [params, setParams] = useSearchParams();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -101,7 +102,7 @@ export default function SourcesPage() {
   const upload = useMutation({
     mutationFn: (uploadFile: File) => api.sources.upload(uploadFile),
     onSuccess: (data) => {
-      toast.push(`已上传 ${data.filename}，索引 ${data.file_count} 个文件`, "success");
+      toast.push(t("sources.uploaded", { filename: data.filename, count: data.file_count }), "success");
       queryClient.invalidateQueries({ queryKey: ["sources"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
       setParams({ source: data.id });
@@ -114,7 +115,7 @@ export default function SourcesPage() {
     const picked = event.target.files?.[0];
     if (picked) {
       if (picked.size > MAX_UPLOAD_BYTES) {
-        toast.push(`压缩包不能超过 ${MAX_UPLOAD_MB} MB`, "error");
+        toast.push(t("sources.too_large", { mb: MAX_UPLOAD_MB }), "error");
       } else {
         setUploading(true);
         upload.mutate(picked);
@@ -127,7 +128,7 @@ export default function SourcesPage() {
     mutationFn: (id: string) => api.sources.remove(id),
     onSuccess: (_data, id) => {
       setConfirmDelete(false);
-      toast.push("已删除该源码压缩包", "success");
+      toast.push(t("sources.deleted"), "success");
       queryClient.removeQueries({ queryKey: ["source", id] });
       queryClient.removeQueries({ queryKey: ["source-file", id] });
       queryClient.invalidateQueries({ queryKey: ["sources"] });
@@ -217,12 +218,12 @@ export default function SourcesPage() {
   return (
     <div className="page" style={{ display: "flex", flexDirection: "column" }}>
       <PageHeader
-        title="源码库"
-        subtitle="上传 ZIP（单个不超过 100 MB）后会建立文件索引；审查与补丁都基于只读副本，不执行上传项目中的脚本。"
+        title={t("sources.title")}
+        subtitle={t("sources.subtitle")}
         actions={
           <label className="btn btn-primary" style={{ cursor: uploading ? "wait" : "pointer" }}>
             {uploading ? <span className="spinner dark" /> : null}
-            {uploading ? "上传中…" : "上传源码 ZIP"}
+            {uploading ? t("sources.uploading") : t("sources.upload_zip")}
             <input
               type="file"
               accept=".zip"
@@ -254,13 +255,11 @@ export default function SourcesPage() {
                 <HugeiconsIcon icon={FileZipIcon} size={42} strokeWidth={1.4} />
               )}
             </span>
-            <strong>{uploading ? "正在上传源码…" : "还没有上传源码"}</strong>
+            <strong>{uploading ? t("sources.uploading_now") : t("sources.empty_title")}</strong>
             <span className="source-dropzone__hint">
-              {uploading
-                ? "正在解析 ZIP 并建立文件索引，请稍候。"
-                : "上传一个 ZIP 后，可以把网页问题关联到具体模板或处理函数，并生成可下载的补丁。单个 ZIP 不超过 100 MB。"}
+              {uploading ? t("sources.empty_parsing") : t("sources.empty_hint")}
             </span>
-            {!uploading ? <span className="source-dropzone__action">点击选择源码 ZIP</span> : null}
+            {!uploading ? <span className="source-dropzone__action">{t("sources.choose_zip")}</span> : null}
           </label>
         </div>
       ) : (
@@ -278,7 +277,7 @@ export default function SourcesPage() {
               <Select
                 value={activeId}
                 onChange={(next) => setParams({ source: next })}
-                ariaLabel="选择源码版本"
+                ariaLabel={t("sources.select_version")}
                 options={(sources.data ?? []).map((item) => ({
                   value: item.id,
                   label: item.filename,
@@ -287,13 +286,13 @@ export default function SourcesPage() {
               <input
                 className="input"
                 style={{ marginTop: 8 }}
-                placeholder="过滤文件路径"
+                placeholder={t("sources.filter_placeholder")}
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
               />
             </div>
             <div className="source-tree" style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-              {tree.length ? renderTree(tree, 0) : <div className="table-empty">没有匹配的文件</div>}
+              {tree.length ? renderTree(tree, 0) : <div className="table-empty">{t("sources.no_match")}</div>}
             </div>
           </div>
 
@@ -316,8 +315,8 @@ export default function SourcesPage() {
                     <div className="card-title">{detail.data.filename}</div>
                     <div className="muted-2" style={{ fontSize: 11, marginTop: 4 }}>
                       SHA-256 <span className="mono">{detail.data.sha256.slice(0, 24)}…</span> ·{" "}
-                      {formatBytes(detail.data.size_bytes)} · {detail.data.file_count} 个可读文件 ·{" "}
-                      {formatDateTime(detail.data.created_at)}
+                      {formatBytes(detail.data.size_bytes)} · {t("sources.detail_meta", { files: detail.data.file_count })} ·{" "}
+                      {formatDateTime(detail.data.created_at, language)}
                     </div>
                   </div>
                   <div className="row" style={{ gap: 5, flexWrap: "wrap" }}>
@@ -331,7 +330,7 @@ export default function SourcesPage() {
                       ))}
                     {detail.data.skipped.length ? (
                       <span className="chip chip-warn no-dot">
-                        跳过 {detail.data.skipped.length} 项
+                        {t("sources.skipped", { count: detail.data.skipped.length })}
                       </span>
                     ) : null}
                     <button
@@ -344,14 +343,14 @@ export default function SourcesPage() {
                         }
                       }}
                     >
-                      下载原包
+                      {t("sources.download_original")}
                     </button>
                     <button
                       className="btn btn-sm btn-danger"
                       disabled={remove.isPending}
                       onClick={() => setConfirmDelete(true)}
                     >
-                      删除压缩包
+                      {t("sources.delete_archive")}
                     </button>
                   </div>
                 </div>
@@ -373,16 +372,16 @@ export default function SourcesPage() {
                     {activePath}
                   </div>
                   <div className="muted-2" style={{ fontSize: 10.5 }}>
-                    {file.data ? `${file.data.line_count} 行` : "载入中"} · {file.data?.language ?? ""}
+                    {file.data ? t("sources.lines", { count: file.data.line_count }) : t("sources.loading")} · {file.data?.language ?? ""}
                   </div>
                 </div>
                 <div style={{ padding: 12, flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
                   {file.isLoading ? (
                     <div className="row">
-                      <span className="spinner" /> <span className="muted">读取文件…</span>
+                      <span className="spinner" /> <span className="muted">{t("sources.loading_file")}</span>
                     </div>
                   ) : file.isError ? (
-                    <div className="hint-box">无法读取文件：{(file.error as Error)?.message}</div>
+                    <div className="hint-box">{t("sources.read_error", { error: (file.error as Error)?.message ?? "" })}</div>
                   ) : (
                     <>
                       <div style={{ flex: 1, minHeight: 0 }}>
@@ -393,9 +392,12 @@ export default function SourcesPage() {
                         />
                       </div>
                       <div className="muted-2" style={{ fontSize: 10.5, marginTop: 8 }}>
-                        显示第 {file.data?.line_start ?? 1}–{file.data?.line_end ?? 0} 行，共{" "}
-                        {file.data?.line_count ?? 0} 行
-                        {file.data?.truncated ? "（仅显示部分，可从问题证据跳转到目标行）" : ""} · 只读
+                        {t("sources.showing_lines", {
+                          start: file.data?.line_start ?? 1,
+                          end: file.data?.line_end ?? 0,
+                          count: file.data?.line_count ?? 0,
+                        })}
+                        {file.data?.truncated ? t("sources.partial_note") : ""} · {t("sources.readonly")}
                       </div>
                     </>
                   )}
@@ -413,7 +415,7 @@ export default function SourcesPage() {
                   marginTop: 0,
                 }}
               >
-                <EmptyState title="选择左侧文件查看内容" hint="从问题证据里的源码链接可以直接跳转到对应行。" />
+                <EmptyState title={t("sources.select_file_title")} hint={t("sources.select_file_hint")} />
               </div>
             )}
 
@@ -423,7 +425,7 @@ export default function SourcesPage() {
               {detail.data?.skipped?.length ? (
                 <div className="card">
                   <div className="card-head">
-                    <h3 className="card-title">未参与索引的文件</h3>
+                    <h3 className="card-title">{t("sources.skipped_title")}</h3>
                   </div>
                   <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.8, maxHeight: 63, overflowY: "auto" }}>
                     {detail.data.skipped.map((item, index) => (
@@ -436,7 +438,7 @@ export default function SourcesPage() {
               ) : null}
 
               <div className="muted-2" style={{ fontSize: 10.5, marginTop: 10 }}>
-                版本 {shortId(activeId)} · 原包保存于服务端持久卷，审查与补丁都不修改原文件。
+                {t("sources.footer", { id: shortId(activeId) })}
               </div>
             </div>
           </div>
@@ -445,28 +447,28 @@ export default function SourcesPage() {
 
       {confirmDelete && detail.data ? (
         <Modal
-          title="删除源码压缩包"
+          title={t("sources.delete_modal_title")}
           onClose={() => !remove.isPending && setConfirmDelete(false)}
           footer={(close) => (
             <>
               <button className="btn" disabled={remove.isPending} onClick={close}>
-                取消
+                {t("common.cancel")}
               </button>
               <button
                 className="btn btn-danger"
                 disabled={remove.isPending}
                 onClick={() => remove.mutate(detail.data!.id)}
               >
-                {remove.isPending ? "删除中…" : "确认删除"}
+                {remove.isPending ? t("sources.deleting") : t("common.confirm_delete")}
               </button>
             </>
           )}
         >
           <p style={{ margin: 0, lineHeight: 1.7 }}>
-            确定要删除 <strong className="mono">{detail.data.filename}</strong> 吗？
+            {t("sources.delete_question", { filename: detail.data.filename })}
           </p>
           <p className="muted-2" style={{ margin: "10px 0 0", fontSize: 11.5, lineHeight: 1.7 }}>
-            删除后会同时移除服务端保存的原始压缩包与该版本的解压副本，已发现的问题记录会保留。此操作无法撤销。
+            {t("sources.delete_desc")}
           </p>
         </Modal>
       ) : null}

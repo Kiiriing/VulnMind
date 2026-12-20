@@ -8,11 +8,13 @@ import { Markdown } from "../components/Markdown";
 import { EmptyState, PageHeader } from "../components/PageHeader";
 import { SeverityChip, ScanStatusChip } from "../components/ui";
 import { useToast } from "../lib/context";
-import { formatDateTime, formatDuration, shortId, truncate } from "../lib/format";
+import { useAccount } from "../lib/account";
+import { findingStatusLabel, formatDateTime, formatDuration, shortId, truncate } from "../lib/format";
 
 type Tab = "report" | "timeline" | "tools" | "findings";
 
 export default function ScanDetailPage() {
+  const { t, language } = useAccount();
   const { scanId } = useParams<{ scanId: string }>();
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -49,7 +51,7 @@ export default function ScanDetailPage() {
     mutationFn: (kind: "cancel" | "retry") =>
       kind === "cancel" ? api.scans.cancel(scanId as string) : api.scans.retry(scanId as string),
     onSuccess: () => {
-      toast.push("任务状态已更新", "success");
+      toast.push(t("scans.toast_updated"), "success");
       queryClient.invalidateQueries({ queryKey: ["scan", scanId] });
     },
     onError: (err: Error) => toast.push(err.message, "error"),
@@ -132,7 +134,7 @@ export default function ScanDetailPage() {
     return (
       <div className="page">
         <div className="row">
-          <span className="spinner" /> <span className="muted">载入审查记录…</span>
+          <span className="spinner" /> <span className="muted">{t("scan.detail.loading")}</span>
         </div>
       </div>
     );
@@ -141,7 +143,9 @@ export default function ScanDetailPage() {
   if (detail.isError || !scan) {
     return (
       <div className="page">
-        <div className="hint-box">无法载入审查记录：{(detail.error as Error)?.message}</div>
+        <div className="hint-box">
+          {t("scan.detail.load_error", { error: (detail.error as Error)?.message ?? "" })}
+        </div>
       </div>
     );
   }
@@ -168,12 +172,17 @@ export default function ScanDetailPage() {
     <div className="page">
       <PageHeader
         back="/scans"
-        title={scan.mode === "web" ? scan.target_url || "网址审查" : `源码审查 · ${shortId(scan.source_version_id ?? "")}`}
+        title={
+          scan.mode === "web"
+            ? scan.target_url || t("scan.detail.web_title")
+            : t("scan.detail.source_title", { id: shortId(scan.source_version_id ?? "") })
+        }
         subtitle={
           <span>
-            {scan.objective || "默认检查项"} · 创建于 {formatDateTime(scan.created_at)}
+            {scan.objective || t("scan.detail.default_objective")} ·{" "}
+            {t("scan.detail.created_at", { time: formatDateTime(scan.created_at, language) })}
             {running && streamPaused ? (
-              <span style={{ marginLeft: 8, color: "#b88500" }}>实时连接暂停，正在重连…</span>
+              <span style={{ marginLeft: 8, color: "#b88500" }}>{t("scan.detail.stream_paused")}</span>
             ) : null}
           </span>
         }
@@ -190,7 +199,7 @@ export default function ScanDetailPage() {
               }}
               disabled={!scan.snapshot || !Object.keys(scan.snapshot).length}
             >
-              下载快照
+              {t("scan.detail.download_snapshot")}
             </button>
             <button
               className="btn"
@@ -203,15 +212,15 @@ export default function ScanDetailPage() {
               }}
               disabled={!scan.report_md}
             >
-              下载报告
+              {t("scan.detail.download_report")}
             </button>
             {running ? (
               <button className="btn btn-danger" onClick={() => action.mutate("cancel")}>
-                取消任务
+                {t("scan.detail.cancel_task")}
               </button>
             ) : (
               <button className="btn" onClick={() => action.mutate("retry")}>
-                重新运行
+                {t("scan.detail.rerun")}
               </button>
             )}
           </>
@@ -231,7 +240,11 @@ export default function ScanDetailPage() {
             ) : null}
           </div>
           <div className="muted-2" style={{ fontSize: 11 }}>
-            {progress}% · {scan.steps_used} 次工具 · {scan.finding_count} 条问题 ·{" "}
+            {t("scan.detail.progress_meta", {
+              progress,
+              steps: scan.steps_used,
+              findings: scan.finding_count,
+            })}{" "}
             {scan.tokens_in + scan.tokens_out} tokens
           </div>
         </div>
@@ -243,16 +256,16 @@ export default function ScanDetailPage() {
 
       <div className="segmented" style={{ marginBottom: 14 }}>
         <button className={tab === "report" ? "active" : ""} onClick={() => setTab("report")}>
-          报告
+          {t("scan.tab.report")}
         </button>
         <button className={tab === "timeline" ? "active" : ""} onClick={() => setTab("timeline")}>
-          时间线（{events.length}）
+          {t("scan.tab.timeline", { count: events.length })}
         </button>
         <button className={tab === "tools" ? "active" : ""} onClick={() => setTab("tools")}>
-          工具输出（{scan.steps.length}）
+          {t("scan.tab.tools", { count: scan.steps.length })}
         </button>
         <button className={tab === "findings" ? "active" : ""} onClick={() => setTab("findings")}>
-          问题（{findings.data?.length ?? 0}）
+          {t("scan.tab.findings", { count: findings.data?.length ?? 0 })}
         </button>
       </div>
 
@@ -262,8 +275,8 @@ export default function ScanDetailPage() {
             <Markdown text={scan.report_md} />
           ) : (
             <EmptyState
-              title={running ? "报告生成中" : "没有可用报告"}
-              hint={running ? "Agent 正在沙箱中执行工具，完成后会自动生成报告。" : "该任务没有产生报告内容。"}
+              title={t(running ? "scan.report.generating" : "scan.report.none")}
+              hint={t(running ? "scan.report.generating_hint" : "scan.report.none_hint")}
             />
           )}
         </div>
@@ -281,12 +294,12 @@ export default function ScanDetailPage() {
               >
                 <div className="timeline-msg">{event.message}</div>
                 <div className="timeline-time">
-                  #{event.seq} · {formatDateTime(event.created_at)}
-                  {event.kind === "tool" ? " · 工具" : ""}
+                  #{event.seq} · {formatDateTime(event.created_at, language)}
+                  {event.kind === "tool" ? ` · ${t("scan.timeline.tool")}` : ""}
                 </div>
               </div>
             ))}
-            {!events.length ? <EmptyState title="暂无事件" /> : null}
+            {!events.length ? <EmptyState title={t("scan.timeline.empty")} /> : null}
           </div>
         </div>
       ) : null}
@@ -296,11 +309,11 @@ export default function ScanDetailPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ paddingLeft: 18 }}>步骤</th>
-                <th>工具</th>
-                <th>状态</th>
-                <th>退出码</th>
-                <th>耗时</th>
+                <th style={{ paddingLeft: 18 }}>{t("scan.tools.step")}</th>
+                <th>{t("scan.tools.tool")}</th>
+                <th>{t("scan.tools.status")}</th>
+                <th>{t("scan.tools.exit_code")}</th>
+                <th>{t("scan.tools.duration")}</th>
                 <th />
               </tr>
             </thead>
@@ -315,15 +328,15 @@ export default function ScanDetailPage() {
                       style={{ cursor: "pointer" }}
                       onClick={() => toggleStep(step.id)}
                     >
-                      <td style={{ paddingLeft: 18 }} className="mono">
+                      <td style={{ paddingLeft: 18 }} className="mono" data-label={t("scan.tools.step")}>
                         {step.seq}
                       </td>
-                      <td className="strong">{step.tool}</td>
-                      <td>{step.status}</td>
-                      <td className="mono">{step.exit_code ?? "-"}</td>
-                      <td className="muted">{formatDuration(step.duration_ms)}</td>
+                      <td className="strong" data-label={t("scan.tools.tool")}>{step.tool}</td>
+                      <td data-label={t("scan.tools.status")}>{step.status}</td>
+                      <td className="mono" data-label={t("scan.tools.exit_code")}>{step.exit_code ?? "-"}</td>
+                      <td className="muted" data-label={t("scan.tools.duration")}>{formatDuration(step.duration_ms)}</td>
                       <td style={{ textAlign: "right", paddingRight: 18 }} className="muted">
-                        {isOpen ? "收起" : "展开"}
+                        {t(isOpen ? "scan.tools.collapse" : "scan.tools.expand")}
                       </td>
                     </tr>
                     {showDetail ? (
@@ -331,15 +344,15 @@ export default function ScanDetailPage() {
                         <td colSpan={6}>
                           <Collapse open={isOpen}>
                             <div style={{ padding: "12px 18px 18px" }}>
-                              <div className="side-label">命令</div>
+                              <div className="side-label">{t("scan.tools.command")}</div>
                               <pre className="evidence-snippet" style={{ maxHeight: 120 }}>
                                 {step.command}
                               </pre>
                               <div className="side-label" style={{ marginTop: 10 }}>
-                                输出
+                                {t("scan.tools.output")}
                               </div>
                               <pre className="evidence-snippet" style={{ maxHeight: 420 }}>
-                                {step.output || "（无输出）"}
+                                {step.output || t("scan.tools.no_output")}
                               </pre>
                               {step.stderr ? (
                                 <>
@@ -361,7 +374,7 @@ export default function ScanDetailPage() {
               })}
             </tbody>
           </table>
-          {!scan.steps.length ? <EmptyState title="还没有工具执行记录" /> : null}
+          {!scan.steps.length ? <EmptyState title={t("scan.tools.empty")} /> : null}
         </div>
       ) : null}
 
@@ -370,42 +383,47 @@ export default function ScanDetailPage() {
           <table className="data-table">
             <thead>
               <tr>
-                <th style={{ paddingLeft: 18 }}>问题</th>
-                <th>风险</th>
-                <th>证据</th>
-                <th>状态</th>
-                <th>位置</th>
+                <th style={{ paddingLeft: 18 }}>{t("scan.findings.th.finding")}</th>
+                <th>{t("scan.findings.th.severity")}</th>
+                <th>{t("scan.findings.th.evidence")}</th>
+                <th>{t("scan.findings.th.status")}</th>
+                <th>{t("scan.findings.th.location")}</th>
               </tr>
             </thead>
             <tbody>
               {(findings.data ?? []).map((finding) => (
                 <tr key={finding.id}>
-                  <td style={{ paddingLeft: 18 }}>
+                  <td style={{ paddingLeft: 18 }} data-label={t("scan.findings.th.finding")}>
                     <Link className="strong" to={`/workspace?finding=${finding.id}`}>
                       {finding.title}
                     </Link>
                   </td>
-                  <td>
+                  <td data-label={t("scan.findings.th.severity")}>
                     <SeverityChip severity={finding.severity} />
                   </td>
-                  <td className="muted">
-                    {finding.evidence_count} 条{finding.verified ? " · 已核验" : " · 待确认"}
+                  <td className="muted" data-label={t("scan.findings.th.evidence")}>
+                    {t("scan.findings.evidence_count", { count: finding.evidence_count })}
+                    {finding.verified
+                      ? ` · ${t("scan.findings.verified")}`
+                      : ` · ${t("scan.findings.unverified")}`}
                   </td>
-                  <td className="muted">{finding.status}</td>
-                  <td className="mono" style={{ fontSize: 11 }}>
+                  <td className="muted" data-label={t("scan.findings.th.status")}>
+                    {findingStatusLabel(finding.status)}
+                  </td>
+                  <td className="mono" style={{ fontSize: 11 }} data-label={t("scan.findings.th.location")}>
                     {truncate(finding.location || "-", 50)}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          {!(findings.data ?? []).length ? <EmptyState title="本次审查还没有登记问题" /> : null}
+          {!(findings.data ?? []).length ? <EmptyState title={t("scan.findings.empty")} /> : null}
         </div>
       ) : null}
 
       <div className="card" style={{ marginTop: 16 }}>
         <div className="card-head">
-          <h3 className="card-title">覆盖范围</h3>
+          <h3 className="card-title">{t("scan.coverage.title")}</h3>
         </div>
         <div className="stack">
           {Object.entries(scan.coverage ?? {}).map(([key, value]) => (
@@ -418,18 +436,31 @@ export default function ScanDetailPage() {
               </span>
             </div>
           ))}
-          {!Object.keys(scan.coverage ?? {}).length ? <span className="muted">暂无覆盖信息</span> : null}
+          {!Object.keys(scan.coverage ?? {}).length ? <span className="muted">{t("scan.coverage.empty")}</span> : null}
         </div>
         {scan.snapshot && Object.keys(scan.snapshot).length ? (
           <>
             <div className="divider" />
-            <div className="side-label">网页快照</div>
+            <div className="side-label">{t("scan.coverage.snapshot")}</div>
             <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.9 }}>
-              最终地址：{String((scan.snapshot as Record<string, unknown>).final_url ?? "-")}
+              {t("scan.coverage.final_url", {
+                value: String((scan.snapshot as Record<string, unknown>).final_url ?? "-"),
+              })}
               <br />
-              状态码：{String((scan.snapshot as Record<string, unknown>).status_code ?? "-")} ·
-              响应字节：{String((scan.snapshot as Record<string, unknown>).body_bytes ?? "-")} ·
-              抓取时间：{formatDateTime(String((scan.snapshot as Record<string, unknown>).fetched_at ?? ""))}
+              {t("scan.coverage.status_code", {
+                value: String((scan.snapshot as Record<string, unknown>).status_code ?? "-"),
+              })}{" "}
+              ·{" "}
+              {t("scan.coverage.body_bytes", {
+                value: String((scan.snapshot as Record<string, unknown>).body_bytes ?? "-"),
+              })}{" "}
+              ·{" "}
+              {t("scan.coverage.fetched_at", {
+                value: formatDateTime(
+                  String((scan.snapshot as Record<string, unknown>).fetched_at ?? ""),
+                  language,
+                ),
+              })}
             </div>
           </>
         ) : null}

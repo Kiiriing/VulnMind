@@ -3,96 +3,63 @@ import type {
   CSSProperties,
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
-  ReactNode,
 } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Archive02Icon, Tick02Icon, Undo02Icon } from "@hugeicons/core-free-icons";
+import { Archive02Icon, Undo02Icon } from "@hugeicons/core-free-icons";
 
 import "./FuseButton.css";
 
-type FuseMode = "outline" | "bottom" | "top";
-type Phase = "idle" | "armed" | "settled";
-type Size = "sm" | "md" | "lg";
+type Phase = "idle" | "armed";
 
 interface FuseButtonProps {
-  label?: string;
-  undoLabel?: string;
-  doneLabel?: string;
-  icon?: ReactNode;
-  color?: string;
-  background?: string;
-  fuseColor?: string;
-  size?: Size;
-  radius?: number;
-  undoWindow?: number;
-  fuse?: FuseMode;
-  fuseThickness?: number;
-  crossfadeMs?: number;
-  commitOn?: "press" | "fuseEnd";
-  pauseOnHover?: boolean;
-  settle?: "reset" | "stay";
-  disabled?: boolean;
-  onCommit?: (reason: "press" | "fuseEnd") => void;
-  onUndo?: () => void;
-  onFuseEnd?: () => void;
-  onPhaseChange?: (phase: Phase) => void;
-  type?: "button" | "submit" | "reset";
-  className?: string;
+  label: string;
+  undoLabel: string;
+  doneLabel: string;
+  color: string;
+  background: string;
+  fuseColor: string;
+  radius: number;
+  undoWindow: number;
+  fuseThickness: number;
+  disabled: boolean;
+  onUndo: () => void;
+  onFuseEnd: () => void;
 }
 
-const LINE: Keyframe[] = [{ transform: "scaleX(1)" }, { transform: "scaleX(0)" }];
 const OUTLINE: Keyframe[] = [{ strokeDashoffset: 0 }, { strokeDashoffset: -1 }];
-const SIZES: Record<Size, { height: number; font: number; icon: number; px: number }> = {
-  sm: { height: 36, font: 13, icon: 14, px: 16 },
-  md: { height: 44, font: 14, icon: 15, px: 20 },
-  lg: { height: 52, font: 15, icon: 17, px: 24 },
-};
+const PRESET = { height: 36, font: 13, icon: 14, px: 16 };
 
 export function FuseButton({
-  label = "Archive",
-  undoLabel = "Undo",
-  doneLabel = "Archived",
-  icon,
-  color = "#f5f5f5",
-  background = "#27272a",
-  fuseColor = "#f5a524",
-  size = "md",
-  radius = 22,
-  undoWindow = 4000,
-  fuse = "outline",
-  fuseThickness = 1.5,
-  crossfadeMs = 200,
-  commitOn = "press",
-  pauseOnHover = true,
-  settle = "reset",
-  disabled = false,
-  onCommit,
+  label,
+  undoLabel,
+  doneLabel,
+  color,
+  background,
+  fuseColor,
+  radius,
+  undoWindow,
+  fuseThickness,
+  disabled,
   onUndo,
   onFuseEnd,
-  onPhaseChange,
-  className = "",
-  type = "button",
 }: FuseButtonProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [instant, setInstant] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
   const idleRef = useRef<HTMLButtonElement>(null);
   const undoRef = useRef<HTMLButtonElement>(null);
-  const lineRef = useRef<HTMLElement>(null);
   const rimRef = useRef<SVGRectElement>(null);
   const anim = useRef<Animation | null>(null);
   const pause = useRef({ hover: false, hidden: false, canHoverPause: false });
   const lastInput = useRef<"pointer" | "keyboard">("pointer");
   const windowRef = useRef(undoWindow);
-  const latest = useRef({ onCommit, onUndo, onFuseEnd, onPhaseChange, commitOn, settle });
-  latest.current = { onCommit, onUndo, onFuseEnd, onPhaseChange, commitOn, settle };
+  const latest = useRef({ onUndo, onFuseEnd });
+  latest.current = { onUndo, onFuseEnd };
   const statusId = useId();
-  const preset = SIZES[size] || SIZES.md;
 
   const go = (next: Phase) => {
     setInstant(lastInput.current === "keyboard");
     setPhase(next);
-    latest.current.onPhaseChange?.(next);
   };
 
   const syncPlayState = () => {
@@ -107,21 +74,19 @@ export function FuseButton({
   };
 
   const light = (from = 0) => {
-    const el = fuse === "outline" ? rimRef.current : lineRef.current;
+    const el = rimRef.current;
     if (!el) return;
     anim.current?.cancel();
-    const a = el.animate(fuse === "outline" ? OUTLINE : LINE, {
+    const a = el.animate(OUTLINE, {
       duration: windowRef.current,
       easing: "linear",
       fill: "forwards",
     });
     if (from) a.currentTime = from;
     a.onfinish = () => {
-      const l = latest.current;
-      l.onFuseEnd?.();
-      if (l.commitOn === "fuseEnd") l.onCommit?.("fuseEnd");
+      latest.current.onFuseEnd();
       lastInput.current = "pointer";
-      go(l.settle === "stay" ? "settled" : "idle");
+      go("idle");
     };
     anim.current = a;
     syncPlayState();
@@ -133,7 +98,6 @@ export function FuseButton({
     light();
     pause.current.canHoverPause = false;
     pause.current.hover = false;
-    if (commitOn === "press") onCommit?.("press");
     go("armed");
   };
 
@@ -144,14 +108,14 @@ export function FuseButton({
       a.onfinish = null;
       a.pause();
     }
-    onUndo?.();
+    latest.current.onUndo();
     go("idle");
   };
 
   useEffect(() => {
     const inside = rootRef.current?.contains(document.activeElement);
     if (phase === "armed") undoRef.current?.focus({ preventScroll: true });
-    else if (inside) (phase === "idle" ? idleRef.current : rootRef.current)?.focus({ preventScroll: true });
+    else if (inside) idleRef.current?.focus({ preventScroll: true });
   }, [phase]);
 
   useEffect(() => {
@@ -167,20 +131,6 @@ export function FuseButton({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    const a = anim.current;
-    if (!a || phase !== "armed") return;
-    light(Number(a.currentTime) || 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fuse]);
-
-  useEffect(() => {
-    if (pauseOnHover) return;
-    pause.current.hover = false;
-    syncPlayState();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pauseOnHover]);
-
   const handlePointerDown = (e: ReactPointerEvent<HTMLSpanElement>) => {
     lastInput.current = "pointer";
     const pressable = phase === "armed" || (phase === "idle" && !disabled);
@@ -190,7 +140,7 @@ export function FuseButton({
     if (rootRef.current) delete rootRef.current.dataset.pressed;
   };
   const handlePointerEnter = (e: ReactPointerEvent<HTMLSpanElement>) => {
-    if (pauseOnHover && e.pointerType === "mouse" && pause.current.canHoverPause) {
+    if (e.pointerType === "mouse" && pause.current.canHoverPause) {
       pause.current.hover = true;
       syncPlayState();
     }
@@ -211,18 +161,13 @@ export function FuseButton({
     }
   };
 
-  const actionIcon = icon ?? <HugeiconsIcon icon={Archive02Icon} size={preset.icon} strokeWidth={1.8} />;
-  const line = <i ref={lineRef} className="fuse-button__fuse" aria-hidden="true" />;
-
   return (
     <span
       ref={rootRef}
       tabIndex={-1}
-      className={`fuse-button${className ? ` ${className}` : ""}`}
+      className="fuse-button"
       data-phase={phase}
-      data-fuse={fuse}
       data-instant={instant ? "" : undefined}
-      aria-disabled={phase === "settled" || undefined}
       style={
         {
           "--fb-ink": color,
@@ -230,11 +175,10 @@ export function FuseButton({
           "--fb-fuse": fuseColor,
           "--fb-fuse-h": `${fuseThickness}px`,
           "--fb-radius": `${radius}px`,
-          "--fb-fade": `${crossfadeMs}ms`,
-          "--fb-h": `${preset.height}px`,
-          "--fb-fs": `${preset.font}px`,
-          "--fb-icon": `${preset.icon}px`,
-          "--fb-px": `${preset.px}px`,
+          "--fb-h": `${PRESET.height}px`,
+          "--fb-fs": `${PRESET.font}px`,
+          "--fb-icon": `${PRESET.icon}px`,
+          "--fb-px": `${PRESET.px}px`,
         } as CSSProperties
       }
       onPointerDown={handlePointerDown}
@@ -246,14 +190,14 @@ export function FuseButton({
     >
       <button
         ref={idleRef}
-        type={type}
+        type="button"
         className="fuse-button__face fuse-button__idle"
         disabled={disabled}
         inert={phase !== "idle"}
         onClick={arm}
       >
         <span className="fuse-button__icon" aria-hidden="true">
-          {actionIcon}
+          <HugeiconsIcon icon={Archive02Icon} size={PRESET.icon} strokeWidth={1.8} />
         </span>
         {label}
       </button>
@@ -267,27 +211,16 @@ export function FuseButton({
         onClick={undo}
       >
         <span className="fuse-button__icon fuse-button__icon--undo" aria-hidden="true">
-          <HugeiconsIcon icon={Undo02Icon} size={preset.icon} strokeWidth={2} />
+          <HugeiconsIcon icon={Undo02Icon} size={PRESET.icon} strokeWidth={2} />
         </span>
         {undoLabel}
-        {fuse !== "outline" ? line : null}
       </button>
-      <span className="fuse-button__face fuse-button__settled" inert={phase !== "settled"}>
-        <span className="fuse-button__icon" aria-hidden="true">
-          <HugeiconsIcon icon={Tick02Icon} size={preset.icon} strokeWidth={2.2} />
-        </span>
-        {doneLabel}
-      </span>
-      {fuse === "outline" ? (
-        <svg className="fuse-button__rim" aria-hidden="true">
-          <rect ref={rimRef} pathLength="1" />
-        </svg>
-      ) : null}
+      <svg className="fuse-button__rim" aria-hidden="true">
+        <rect ref={rimRef} pathLength="1" />
+      </svg>
       <span className="fuse-button__status" id={statusId} role="status" aria-live="polite">
         {phase === "idle" ? "" : doneLabel}
       </span>
     </span>
   );
 }
-
-export default FuseButton;

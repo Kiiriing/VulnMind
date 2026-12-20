@@ -27,12 +27,10 @@ interface CodeViewProps {
   value: string;
   height?: number | string;
   highlightLine?: number | null;
-  onMount?: (view: EditorView) => void;
 }
 
-export function CodeView({ value, height = 420, highlightLine, onMount }: CodeViewProps) {
+export function CodeView({ value, height = 420, highlightLine }: CodeViewProps) {
   const container = useRef<HTMLDivElement | null>(null);
-  const view = useRef<EditorView | null>(null);
   const { theme } = useTheme();
 
   useEffect(() => {
@@ -49,8 +47,6 @@ export function CodeView({ value, height = 420, highlightLine, onMount }: CodeVi
       ],
     });
     const instance = new EditorView({ state, parent: container.current });
-    view.current = instance;
-    onMount?.(instance);
 
     if (highlightLine && highlightLine > 0) {
       const line = instance.state.doc.line(Math.min(highlightLine, instance.state.doc.lines));
@@ -61,9 +57,7 @@ export function CodeView({ value, height = 420, highlightLine, onMount }: CodeVi
 
     return () => {
       instance.destroy();
-      view.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, highlightLine, theme]);
 
   return (

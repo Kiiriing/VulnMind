@@ -5,14 +5,15 @@ type CollapseProps = {
   open: boolean;
   children: ReactNode;
   className?: string;
-  duration?: number;
 };
+
+const COLLAPSE_DURATION_MS = 240;
 
 /**
  * 高度自适应的展开/收起过渡容器。
  * 收起动画结束后才卸载内容，避免内容瞬间消失导致生硬。
  */
-export function Collapse({ open, children, className = "", duration = 240 }: CollapseProps) {
+export function Collapse({ open, children, className = "" }: CollapseProps) {
   const [mounted, setMounted] = useState(open);
   const [shown, setShown] = useState(false);
 
@@ -24,9 +25,9 @@ export function Collapse({ open, children, className = "", duration = 240 }: Col
       return () => window.cancelAnimationFrame(frame);
     }
     setShown(false);
-    const timer = window.setTimeout(() => setMounted(false), duration);
+    const timer = window.setTimeout(() => setMounted(false), COLLAPSE_DURATION_MS);
     return () => window.clearTimeout(timer);
-  }, [open, duration]);
+  }, [open]);
 
   if (!mounted) return null;
   return (

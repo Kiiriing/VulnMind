@@ -6,10 +6,12 @@ import { DiffView } from "../components/DiffView";
 import { EmptyState, PageHeader } from "../components/PageHeader";
 import { Modal, PatchStatusChip, Select, VerificationChip } from "../components/ui";
 import { useToast } from "../lib/context";
+import { useAccount } from "../lib/account";
 import { formatDateTime, shortId } from "../lib/format";
 import type { PatchBrief } from "../api/types";
 
 export default function PatchesPage() {
+  const { t, language } = useAccount();
   const [status, setStatus] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PatchBrief | null>(null);
@@ -31,7 +33,7 @@ export default function PatchesPage() {
     mutationFn: (input: { id: string; kind: "accept" | "discard" }) =>
       input.kind === "accept" ? api.patches.accept(input.id) : api.patches.discard(input.id),
     onSuccess: (_, input) => {
-      toast.push("补丁状态已更新", "success");
+      toast.push(t("patches.toast_updated"), "success");
       if (input.kind === "accept") {
         setOpenId(null);
       }
@@ -45,7 +47,7 @@ export default function PatchesPage() {
   const remove = useMutation({
     mutationFn: (id: string) => api.patches.remove(id),
     onSuccess: (_, id) => {
-      toast.push("补丁已删除", "success");
+      toast.push(t("patches.toast_deleted"), "success");
       setDeleteTarget(null);
       setOpenId((current) => (current === id ? null : current));
       queryClient.invalidateQueries({ queryKey: ["patches"] });
@@ -59,20 +61,20 @@ export default function PatchesPage() {
   return (
     <div className="page page-fill">
       <PageHeader
-        title="补丁管理"
-        subtitle="只展示当前账号项目下的候选补丁；每个版本保留独立差异、校验结果与下载文件。"
+        title={t("patches.title")}
+        subtitle={t("patches.subtitle")}
         actions={
           <Select
             value={status}
             onChange={setStatus}
             width={160}
-            ariaLabel="补丁状态筛选"
+            ariaLabel={t("patches.filter_aria")}
             options={[
-              { value: "", label: "全部状态" },
-              { value: "draft", label: "待审阅" },
-              { value: "accepted", label: "已接受" },
-              { value: "discarded", label: "已放弃" },
-              { value: "superseded", label: "已被替代" },
+              { value: "", label: t("patches.filter.all") },
+              { value: "draft", label: t("patch.status.draft") },
+              { value: "accepted", label: t("patch.status.accepted") },
+              { value: "discarded", label: t("patch.status.discarded") },
+              { value: "superseded", label: t("patches.filter.superseded") },
             ]}
           />
         }
@@ -82,52 +84,53 @@ export default function PatchesPage() {
         <table className="data-table">
           <thead>
             <tr>
-              <th style={{ paddingLeft: 18 }}>问题 / 版本</th>
-              <th>状态</th>
-              <th>校验</th>
-              <th>本地验证</th>
-              <th>变更文件</th>
-              <th>创建时间</th>
-              <th style={{ textAlign: "right", paddingRight: 18 }}>操作</th>
+              <th style={{ paddingLeft: 18 }}>{t("patches.th.finding")}</th>
+              <th>{t("patches.th.status")}</th>
+              <th>{t("patches.th.check")}</th>
+              <th>{t("patches.th.verify")}</th>
+              <th>{t("patches.th.files")}</th>
+              <th>{t("patches.th.created")}</th>
+              <th style={{ textAlign: "right", paddingRight: 18 }}>{t("patches.th.actions")}</th>
             </tr>
           </thead>
           <tbody>
             {(patches.data ?? []).map((patch) => (
               <tr key={patch.id} className="row-clickable" onClick={() => setOpenId(patch.id)}>
-                <td style={{ paddingLeft: 18 }}>
+                <td style={{ paddingLeft: 18 }} data-label={t("patches.th.finding")}>
                   <Link
                     className="strong"
                     to={`/workspace?finding=${patch.finding_id}`}
                     onClick={(event) => event.stopPropagation()}
                   >
-                    {patch.finding_title || `问题 ${shortId(patch.finding_id)}`}
+                    {patch.finding_title || t("patches.finding_fallback", { id: shortId(patch.finding_id) })}
                   </Link>
                   <div className="muted-2" style={{ fontSize: 10.5 }}>
                     v{patch.version_no} · {shortId(patch.id)}
                   </div>
                 </td>
-                <td>
+                <td data-label={t("patches.th.status")}>
                   <PatchStatusChip status={patch.status} />
                 </td>
-                <td>
+                <td data-label={t("patches.th.check")}>
                   <span className={`chip ${patch.apply_check === "passed" ? "chip-success" : "chip-danger"}`}>
-                    {patch.apply_check === "passed" ? "可应用" : "未通过"}
+                    {t(patch.apply_check === "passed" ? "patches.apply_passed" : "patches.apply_failed")}
                   </span>
                 </td>
-                <td>
+                <td data-label={t("patches.th.verify")}>
                   <VerificationChip state={patch.verification_state} />
                   {patch.verification_count ? (
                     <div className="muted-2" style={{ fontSize: 10.5, marginTop: 3 }}>
-                      {patch.verification_count} 条记录
+                      {t("patches.verify_records", { count: patch.verification_count })}
                     </div>
                   ) : null}
                 </td>
-                <td className="mono wrap" style={{ fontSize: 11 }}>
+                <td className="mono wrap" style={{ fontSize: 11 }} data-label={t("patches.th.files")}>
                   {patch.files_changed.map((file) => file.path).join(", ") || "-"}
                 </td>
-                <td className="muted">{formatDateTime(patch.created_at)}</td>
+                <td className="muted" data-label={t("patches.th.created")}>{formatDateTime(patch.created_at, language)}</td>
                 <td
                   style={{ textAlign: "right", paddingRight: 18, whiteSpace: "nowrap" }}
+                  data-label={t("patches.th.actions")}
                   onClick={(event) => event.stopPropagation()}
                 >
                   <button
@@ -140,14 +143,14 @@ export default function PatchesPage() {
                       }
                     }}
                   >
-                    下载
+                    {t("patches.download")}
                   </button>
                   <button
                     className="btn btn-sm btn-danger"
                     style={{ marginLeft: 6 }}
                     onClick={() => setDeleteTarget(patch)}
                   >
-                    删除
+                    {t("patches.delete")}
                   </button>
                 </td>
               </tr>
@@ -155,13 +158,15 @@ export default function PatchesPage() {
           </tbody>
         </table>
         {!patches.isLoading && !(patches.data ?? []).length ? (
-          <EmptyState title="还没有候选补丁" hint="在工作台选中一个问题并关联源码后即可生成。" />
+          <EmptyState title={t("patches.empty_title")} hint={t("patches.empty_hint")} />
         ) : null}
       </div>
 
       {openId ? (
         <Modal
-          title={`补丁详情 · ${detail.data?.finding_title || shortId(openId)}`}
+          title={t("patches.detail_title", {
+            title: detail.data?.finding_title || shortId(openId),
+          })}
           wide
           onClose={() => setOpenId(null)}
           footer={
@@ -177,7 +182,7 @@ export default function PatchesPage() {
                     }
                   }}
                 >
-                  下载修复包
+                  {t("patches.download_package")}
                 </button>
                 {detail.data.status === "draft" ? (
                   <>
@@ -185,13 +190,13 @@ export default function PatchesPage() {
                       className="btn btn-danger"
                       onClick={() => action.mutate({ id: detail.data!.id, kind: "discard" })}
                     >
-                      放弃
+                      {t("patches.discard")}
                     </button>
                     <button
                       className="btn btn-primary"
                       onClick={() => action.mutate({ id: detail.data!.id, kind: "accept" })}
                     >
-                      接受此版本
+                      {t("patches.accept")}
                     </button>
                   </>
                 ) : null}
@@ -201,7 +206,7 @@ export default function PatchesPage() {
         >
           {detail.isLoading ? (
             <div className="row">
-              <span className="spinner" /> <span className="muted">读取补丁…</span>
+              <span className="spinner" /> <span className="muted">{t("patches.loading")}</span>
             </div>
           ) : detail.isError ? (
             <div className="hint-box">{(detail.error as Error)?.message}</div>
@@ -212,7 +217,10 @@ export default function PatchesPage() {
                 <VerificationChip state={detail.data.verification_state} />
                 <span className="chip chip-muted no-dot">v{detail.data.version_no}</span>
                 <span className="muted-2" style={{ fontSize: 11 }}>
-                  {formatDateTime(detail.data.created_at)} · 模型 {detail.data.model || "-"}
+                  {t("patches.created_model", {
+                    time: formatDateTime(detail.data.created_at, language),
+                    model: detail.data.model || "-",
+                  })}
                 </span>
               </div>
               <div className="side-text" style={{ marginBottom: 10 }}>{detail.data.summary}</div>
@@ -228,14 +236,14 @@ export default function PatchesPage() {
 
       {deleteTarget ? (
         <Modal
-          title="删除补丁"
+          title={t("patches.delete_title")}
           onClose={() => {
             if (!remove.isPending) setDeleteTarget(null);
           }}
           footer={
             <>
               <button className="btn btn-ghost" disabled={remove.isPending} onClick={() => setDeleteTarget(null)}>
-                取消
+                {t("common.cancel")}
               </button>
               <button
                 className="btn btn-danger"
@@ -243,16 +251,21 @@ export default function PatchesPage() {
                 onClick={() => remove.mutate(deleteTarget.id)}
               >
                 {remove.isPending ? <span className="spinner" /> : null}
-                确认删除
+                {t("common.confirm_delete")}
               </button>
             </>
           }
         >
           <p style={{ marginTop: 0 }}>
-            确定删除「{deleteTarget.finding_title || `问题 ${shortId(deleteTarget.finding_id)}`}」的补丁 v
-            {deleteTarget.version_no}（{shortId(deleteTarget.id)}）吗？
+            {t("patches.delete_question", {
+              title:
+                deleteTarget.finding_title ||
+                t("patches.finding_fallback", { id: shortId(deleteTarget.finding_id) }),
+              version: deleteTarget.version_no,
+              id: shortId(deleteTarget.id),
+            })}
           </p>
-          <div className="hint-box">删除后该版本的差异文件、修复包与本地验证记录都会被移除，操作不可撤销。</div>
+          <div className="hint-box">{t("patches.delete_hint")}</div>
         </Modal>
       ) : null}
     </div>

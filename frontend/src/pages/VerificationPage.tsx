@@ -6,9 +6,11 @@ import { Collapse } from "../components/Collapse";
 import { EmptyState, PageHeader } from "../components/PageHeader";
 import { Select, VerificationChip } from "../components/ui";
 import { useToast } from "../lib/context";
+import { useAccount } from "../lib/account";
 import { formatDateTime, shortId } from "../lib/format";
 
 export default function VerificationPage() {
+  const { t, language } = useAccount();
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showForm, setShowForm] = useState(false);
@@ -17,7 +19,7 @@ export default function VerificationPage() {
     test_name: "",
     base_result: "fail",
     patched_result: "pass",
-    environment: "本地环境",
+    environment: "Local",
     tester: "",
     log_excerpt: "",
   });
@@ -28,7 +30,7 @@ export default function VerificationPage() {
   const create = useMutation({
     mutationFn: () => api.verifications.create(patchId, form),
     onSuccess: () => {
-      toast.push("验证记录已保存", "success");
+      toast.push(t("verification.toast_saved"), "success");
       queryClient.invalidateQueries({ queryKey: ["verifications"] });
       setShowForm(false);
       setForm({ ...form, test_name: "", log_excerpt: "" });
@@ -39,11 +41,11 @@ export default function VerificationPage() {
   return (
     <div className="page page-fill">
       <PageHeader
-        title="本地验证"
-        subtitle="首版验证由你在本地执行：同一项回归测试分别跑原版与修复版，再把结果写回对应补丁版本。"
+        title={t("verification.title")}
+        subtitle={t("verification.subtitle")}
         actions={
           <button className="btn btn-primary" onClick={() => setShowForm((value) => !value)}>
-            {showForm ? "收起表单" : "登记验证结果"}
+            {showForm ? t("verification.collapse") : t("verification.register")}
           </button>
         }
       />
@@ -52,12 +54,12 @@ export default function VerificationPage() {
         <div className="card" style={{ marginBottom: 16 }}>
           <div className="form-grid">
             <div className="field">
-              <label className="field-label">补丁版本</label>
+              <label className="field-label">{t("verification.patch")}</label>
               <Select
                 value={patchId}
                 onChange={setPatchId}
-                placeholder="选择要验证的补丁"
-                ariaLabel="补丁版本"
+                placeholder={t("verification.patch_placeholder")}
+                ariaLabel={t("verification.patch")}
                 options={(patches.data ?? []).map((patch) => ({
                   value: patch.id,
                   label: `${patch.finding_title || shortId(patch.finding_id)} · v${patch.version_no}`,
@@ -65,42 +67,42 @@ export default function VerificationPage() {
               />
             </div>
             <div className="field">
-              <label className="field-label">测试项</label>
+              <label className="field-label">{t("verification.test_name")}</label>
               <input
                 className="input"
-                placeholder="例如：上传接口命令注入回归"
+                placeholder={t("verification.test_placeholder")}
                 value={form.test_name}
                 onChange={(event) => setForm({ ...form, test_name: event.target.value })}
               />
             </div>
             <div className="field">
-              <label className="field-label">原版结果</label>
+              <label className="field-label">{t("verification.base_result")}</label>
               <Select
                 value={form.base_result}
                 onChange={(next) => setForm({ ...form, base_result: next })}
-                ariaLabel="原版结果"
+                ariaLabel={t("verification.base_result")}
                 options={[
-                  { value: "fail", label: "问题可复现" },
-                  { value: "pass", label: "问题未复现" },
-                  { value: "unknown", label: "未记录" },
+                  { value: "fail", label: t("verification.reproducible") },
+                  { value: "pass", label: t("verification.not_reproducible") },
+                  { value: "unknown", label: t("verification.unknown") },
                 ]}
               />
             </div>
             <div className="field">
-              <label className="field-label">修复版结果</label>
+              <label className="field-label">{t("verification.patched_result")}</label>
               <Select
                 value={form.patched_result}
                 onChange={(next) => setForm({ ...form, patched_result: next })}
-                ariaLabel="修复版结果"
+                ariaLabel={t("verification.patched_result")}
                 options={[
-                  { value: "pass", label: "通过" },
-                  { value: "fail", label: "仍失败" },
-                  { value: "unknown", label: "未记录" },
+                  { value: "pass", label: t("verification.pass") },
+                  { value: "fail", label: t("verification.still_fail") },
+                  { value: "unknown", label: t("verification.unknown") },
                 ]}
               />
             </div>
             <div className="field">
-              <label className="field-label">环境标识</label>
+              <label className="field-label">{t("verification.environment")}</label>
               <input
                 className="input"
                 value={form.environment}
@@ -108,7 +110,7 @@ export default function VerificationPage() {
               />
             </div>
             <div className="field">
-              <label className="field-label">执行人（可选）</label>
+              <label className="field-label">{t("verification.tester")}</label>
               <input
                 className="input"
                 value={form.tester}
@@ -117,10 +119,10 @@ export default function VerificationPage() {
             </div>
           </div>
           <div className="field">
-            <label className="field-label">日志或说明</label>
+            <label className="field-label">{t("verification.log")}</label>
             <textarea
               className="textarea"
-              placeholder="粘贴命令输出、测试步骤或失败堆栈的关键片段"
+              placeholder={t("verification.log_placeholder")}
               value={form.log_excerpt}
               onChange={(event) => setForm({ ...form, log_excerpt: event.target.value })}
             />
@@ -131,7 +133,7 @@ export default function VerificationPage() {
             onClick={() => create.mutate()}
           >
             {create.isPending ? <span className="spinner dark" /> : null}
-            保存记录
+            {t("verification.save")}
           </button>
         </div>
       </Collapse>
@@ -140,14 +142,14 @@ export default function VerificationPage() {
         <table className="data-table">
           <thead>
             <tr>
-              <th style={{ paddingLeft: 18 }}>测试项</th>
-              <th>补丁</th>
-              <th>原版</th>
-              <th>修复版</th>
-              <th>环境</th>
-              <th>执行人</th>
-              <th>时间</th>
-              <th>状态</th>
+              <th style={{ paddingLeft: 18 }}>{t("verification.th.test")}</th>
+              <th>{t("verification.th.patch")}</th>
+              <th>{t("verification.th.base")}</th>
+              <th>{t("verification.th.patched")}</th>
+              <th>{t("verification.th.env")}</th>
+              <th>{t("verification.th.tester")}</th>
+              <th>{t("verification.th.time")}</th>
+              <th>{t("verification.th.status")}</th>
             </tr>
           </thead>
           <tbody>
@@ -160,20 +162,20 @@ export default function VerificationPage() {
                     : "pending";
               return (
                 <tr key={record.id}>
-                  <td style={{ paddingLeft: 18 }} className="strong">
+                  <td style={{ paddingLeft: 18 }} className="strong" data-label={t("verification.th.test")}>
                     {record.test_name}
                   </td>
-                  <td>
+                  <td data-label={t("verification.th.patch")}>
                     <Link className="mono" style={{ fontSize: 11 }} to={`/workspace?finding=${record.finding_id}`}>
                       {shortId(record.patch_id)}
                     </Link>
                   </td>
-                  <td className="muted">{record.base_result}</td>
-                  <td className="muted">{record.patched_result}</td>
-                  <td className="muted">{record.environment}</td>
-                  <td className="muted">{record.tester || "-"}</td>
-                  <td className="muted">{formatDateTime(record.created_at)}</td>
-                  <td>
+                  <td className="muted" data-label={t("verification.th.base")}>{record.base_result}</td>
+                  <td className="muted" data-label={t("verification.th.patched")}>{record.patched_result}</td>
+                  <td className="muted" data-label={t("verification.th.env")}>{record.environment}</td>
+                  <td className="muted" data-label={t("verification.th.tester")}>{record.tester || "-"}</td>
+                  <td className="muted" data-label={t("verification.th.time")}>{formatDateTime(record.created_at, language)}</td>
+                  <td data-label={t("verification.th.status")}>
                     <VerificationChip state={state} />
                   </td>
                 </tr>
@@ -182,7 +184,7 @@ export default function VerificationPage() {
           </tbody>
         </table>
         {!records.isLoading && !(records.data ?? []).length ? (
-          <EmptyState title="还没有验证记录" hint="生成并接受补丁后，在本地对原版与修复版运行同一项回归测试。" />
+          <EmptyState title={t("verification.empty_title")} hint={t("verification.empty_hint")} />
         ) : null}
       </div>
     </div>
