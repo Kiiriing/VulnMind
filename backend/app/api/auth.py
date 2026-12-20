@@ -9,7 +9,7 @@ from app.models import User
 from app.schemas import AuthOut, LoginIn, ProfileUpdateIn, RegisterIn, UserOut
 from app.services.account_center import user_out
 from app.services.model_access import ensure_preference
-from app.services.points import award_login_bonus, award_signup_bonus, ensure_account
+from app.services.points import award_signup_bonus, ensure_account
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -36,7 +36,6 @@ def login(payload: LoginIn, session: Session = Depends(get_db)) -> AuthOut:
     user = session.query(User).filter(User.email == email).one_or_none()
     if user is None or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="邮箱或密码不正确")
-    award_login_bonus(session, user.id)
     return AuthOut(token=create_access_token(user.id), user=user_out(session, user))
 
 

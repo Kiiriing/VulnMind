@@ -405,7 +405,6 @@ export default function ProfilePage() {
   function grantReasonLabel(grant: { reason: string; note: string }): string {
     if (grant.reason === "signup_bonus") return t("profile.grant_reason.signup_bonus");
     if (grant.reason === "checkin") return t("profile.grant_reason.checkin");
-    if (grant.reason === "login_bonus") return t("profile.grant_reason.login_bonus");
     if (grant.reason === "legacy_balance") return t("profile.grant_reason.legacy_balance");
     return grant.note || grant.reason;
   }

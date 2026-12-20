@@ -14,8 +14,7 @@ from app.models import CheckIn, PointsAccount, PointsGrant, PointsLedger, utcnow
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 CHECKIN_REWARD = 50
-SIGNUP_BONUS = 200
-LOGIN_BONUS = 75
+SIGNUP_BONUS = 75
 
 # 注册赠送与签到积分有效期为一个月，到期未使用自动扣除。
 EXPIRING_GRANT_REASONS = {"signup_bonus", "checkin"}
@@ -415,6 +414,19 @@ def _award_bonus(
 ) -> PointsLedger:
     """发放一次性奖励并写入积分流水与发放批次；与签到/结算共用行锁，保证余额与流水一致。"""
     account = _lock_account(session, owner_id)
+    if ref_id:
+        # 同一 ref_id 只发放一次，既保证幂等也避免并发重复加分。
+        existing = (
+            session.query(PointsLedger)
+            .filter(PointsLedger.owner_id == owner_id, PointsLedger.ref_id == ref_id)
+            .one_or_none()
+        )
+        if existing is not None:
+            if commit:
+                session.commit()
+            else:
+                session.flush()
+            return existing
     now = utcnow()
     _ensure_grant_coverage_locked(session, account, owner_id)
     _expire_due_locked(session, account, owner_id, now)
@@ -450,7 +462,7 @@ def _award_bonus(
 
 
 def award_signup_bonus(session: Session, owner_id: str, commit: bool = True) -> PointsLedger:
-    """新用户注册默认赠送 200 积分，有效期一个月。"""
+    """新用户注册默认赠送 75 积分，有效期一个月。"""
     return _award_bonus(
         session,
         owner_id,
@@ -459,19 +471,6 @@ def award_signup_bonus(session: Session, owner_id: str, commit: bool = True) -> 
         note="新用户注册赠送",
         ref_id=f"signup:{owner_id}",
         commit=commit,
-    )
-
-
-def award_login_bonus(session: Session, owner_id: str) -> PointsLedger:
-    """每次登录成功发放 75 积分，不限制每日次数。"""
-    return _award_bonus(
-        session,
-        owner_id,
-        LOGIN_BONUS,
-        reason="login_bonus",
-        note="登录奖励",
-        ref_id=f"login:{uuid4().hex}",
-        commit=True,
     )
 
 
