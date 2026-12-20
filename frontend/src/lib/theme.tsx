@@ -7,8 +7,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { translate } from "./i18n";
 
-export type Theme = "dark" | "light";
+type Theme = "dark" | "light";
 
 const STORAGE_KEY = "vh-theme";
 
@@ -42,7 +43,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const setTheme = useCallback((next: Theme) => setThemeState(next), []);
+  const setTheme = useCallback((next: Theme) => {
+    setThemeState(next === "light" ? "light" : "dark");
+  }, []);
   const toggle = useCallback(() => setThemeState((prev) => (prev === "dark" ? "light" : "dark")), []);
   const value = useMemo(() => ({ theme, setTheme, toggle }), [theme, setTheme, toggle]);
 
@@ -57,16 +60,17 @@ export function useTheme(): ThemeContextValue {
   return ctx;
 }
 
-export function ThemeToggle({ className = "" }: { className?: string }) {
+export function ThemeToggle() {
   const { theme, toggle } = useTheme();
-  const nextLabel = theme === "dark" ? "浅色模式" : "深色模式";
+  const nextLabel = translate(theme === "dark" ? "theme.to_light" : "theme.to_dark");
+  const label = translate("theme.switch_to", { label: nextLabel });
   return (
     <button
       type="button"
-      className={`theme-toggle ${className}`.trim()}
+      className="theme-toggle"
       onClick={toggle}
-      title={`切换到${nextLabel}`}
-      aria-label={`切换到${nextLabel}`}
+      title={label}
+      aria-label={label}
     >
       {theme === "dark" ? (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">

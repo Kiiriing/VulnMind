@@ -2,18 +2,104 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0a111b" />
     <title>VulnHunter AI · 自主安全审查</title>
     <script>
       try {
         var savedTheme = localStorage.getItem("vh-theme");
         document.documentElement.dataset.theme = savedTheme === "light" ? "light" : "dark";
-      } catch (e) {}
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
     </script>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121314'/%3E%3Cpath d='M16 6l8 4v6c0 5-3.4 8.6-8 10-4.6-1.4-8-5-8-10v-6l8-4z' fill='none' stroke='%23e8e8e6' stroke-width='1.6'/%3E%3Cpath d='M12.5 16.2l2.4 2.4 4.6-4.8' fill='none' stroke='%2384d69a' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="icon" type="image/svg+xml" href="/brand/vh-logo.svg" />
+    <style>
+      html {
+        background: #17181a;
+      }
+      html[data-theme="light"] {
+        background: #ffffff;
+      }
+      #vh-preloader {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-items: center;
+        background: #17181a;
+        color: #f2f3f5;
+        font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+        transition: opacity 200ms ease;
+      }
+      html[data-theme="light"] #vh-preloader {
+        background: #ffffff;
+        color: #18191b;
+      }
+      #vh-preloader.is-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .vh-pl-inner {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+      }
+      .vh-pl-mark {
+        width: 44px;
+        height: 28px;
+        display: block;
+        color: currentColor;
+        animation: vhPlMark 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .vh-pl-mark path {
+        fill: currentColor;
+      }
+      .vh-pl-text {
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        color: currentColor;
+        opacity: 0.62;
+        animation: vhPlText 240ms ease 120ms both;
+      }
+      @keyframes vhPlMark {
+        from {
+          opacity: 0;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: none;
+        }
+      }
+      @keyframes vhPlText {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 0.62;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .vh-pl-mark,
+        .vh-pl-text {
+          animation: none;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="vh-preloader" aria-hidden="true">
+      <div class="vh-pl-inner">
+        <svg class="vh-pl-mark" viewBox="0 0 52 32" aria-hidden="true">
+          <path d="M1 3h8.4l7.4 20.2L24.2 3h8.4L21.2 29h-9L1 3Z" />
+          <path d="M29.2 3h7.3v9.6h5.4V3h7.3v26h-7.3V19.2h-5.4V29h-7.3V3Z" />
+        </svg>
+        <span class="vh-pl-text">正在载入工作台…</span>
+      </div>
+    </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

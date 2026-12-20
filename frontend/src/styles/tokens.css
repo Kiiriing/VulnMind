@@ -1,0 +1,155 @@
+/* ------------------------------------------------------------------
+ * VulnHunter AI 设计变量（交接文档第 2 节）
+ * 颜色、排版、控件尺寸与圆角的唯一来源。
+ * ------------------------------------------------------------------ */
+:root,
+html[data-theme="dark"] {
+  /* 层次与底色 */
+  --bg: #17181a;
+  --nav-bg: #121315;
+  --panel: #1c1d1f;
+  --panel-2: #1c1d1f;
+  --panel-3: #242628;
+  --overlay: #222326;
+  --input-bg: #191a1c;
+  --row-hover: #242628;
+  --row-selected: #2a2c2f;
+  --selection-bg: rgba(255, 255, 255, 0.2);
+
+  /* 边框与分隔 */
+  --border: #303236;
+  --border-soft: #282a2d;
+  --border-strong: #3b3e43;
+  --input-border: #3b3e43;
+  --card-border: #303236;
+
+  /* 文字 */
+  --text: #f2f3f5;
+  --text-2: #b7bac1;
+  --muted: #91959d;
+  --muted-2: #7d818a;
+
+  /* 强调与状态 */
+  --focus: #339cff;
+  --focus-ring: #339cff;
+  --focus-soft: rgba(51, 156, 255, 0.14);
+  --blue: #339cff;
+  --info: #69aff5;
+  --info-bg: rgba(105, 175, 245, 0.13);
+  --success: #82c995;
+  --green: #82c995;
+  --success-bg: rgba(130, 201, 149, 0.13);
+  --warning: #e5b565;
+  --amber: #e5b565;
+  --orange: #e5b565;
+  --warning-bg: rgba(229, 181, 101, 0.13);
+  --danger: #e87979;
+  --red: #e87979;
+  --danger-bg: rgba(232, 121, 121, 0.13);
+
+  /* 主按钮（与交互强调色分离） */
+  --accent: #f5f5f4;
+  --accent-hover: #ffffff;
+  --on-accent: #17181a;
+
+  /* 差异行 */
+  --diff-add-bg: #20382b;
+  --diff-del-bg: #402527;
+  --diff-add-text: #b8e6c6;
+  --diff-del-text: #f4b9b9;
+
+  /* 阴影与遮罩 */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.52);
+  --backdrop: rgba(5, 6, 8, 0.62);
+  --grid-line: transparent;
+
+  /* 字号 */
+  --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "Liberation Mono", Menlo, monospace;
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
+  --fs-page-title: 18px;
+  --fs-body: 14px;
+  --fs-nav: 14px;
+  --fs-list-title: 14px;
+  --fs-button: 13px;
+  --fs-code: 14px;
+
+  /* 尺寸 */
+  --control-h: 32px;
+  --control-h-sm: 28px;
+  --input-h: 34px;
+  --nav-row-h: 34px;
+  --row-h: 56px;
+  --topbar-h: 52px;
+
+  /* 圆角 */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-menu: 10px;
+  --radius-dialog: 12px;
+
+  /* 间距（4px 基准） */
+
+  color-scheme: dark;
+}
+
+html[data-theme="light"] {
+  --bg: #ffffff;
+  --nav-bg: #f7f7f8;
+  --panel: #fafafb;
+  --panel-2: #fafafb;
+  --panel-3: #f1f3f5;
+  --overlay: #ffffff;
+  --input-bg: #ffffff;
+  --row-hover: #f1f3f5;
+  --row-selected: #eceef1;
+  --selection-bg: rgba(24, 25, 27, 0.14);
+
+  --border: #e4e5e7;
+  --border-soft: #eceef0;
+  --border-strong: #d4d7db;
+  --input-border: #d4d7db;
+  --card-border: #e4e5e7;
+
+  --text: #18191b;
+  --text-2: #52565d;
+  --muted: #666b73;
+  --muted-2: #787d85;
+
+  --focus: #0969da;
+  --focus-ring: #0969da;
+  --focus-soft: rgba(9, 105, 218, 0.1);
+  --blue: #0969da;
+  --info: #0969da;
+  --info-bg: rgba(9, 105, 218, 0.08);
+  --success: #21733d;
+  --green: #21733d;
+  --success-bg: rgba(33, 115, 61, 0.09);
+  --warning: #865300;
+  --amber: #865300;
+  --orange: #865300;
+  --warning-bg: rgba(134, 83, 0, 0.09);
+  --danger: #b4232c;
+  --red: #b4232c;
+  --danger-bg: rgba(180, 35, 44, 0.08);
+
+  --accent: #18191b;
+  --accent-hover: #2d2f34;
+  --on-accent: #ffffff;
+
+  --diff-add-bg: #e6f6ea;
+  --diff-del-bg: #fdebec;
+  --diff-add-text: #175c32;
+  --diff-del-text: #8f1d25;
+
+  --shadow-sm: 0 1px 2px rgba(16, 24, 32, 0.06);
+  --shadow-md: 0 14px 36px rgba(16, 24, 32, 0.14);
+  --backdrop: rgba(15, 17, 20, 0.42);
+  --grid-line: transparent;
+
+  color-scheme: light;
+}

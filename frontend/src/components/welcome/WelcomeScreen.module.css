@@ -1,0 +1,1467 @@
+/* ------------------------------------------------------------------
+ * 欢迎页 · 图 01 第一版构图（深化版）
+ * 近黑画布 + 左侧两行大标题 + 右侧蓝眼字符猎隼
+ * 氛围层：极光、工程网格、颗粒、微尘、眼部辉光；转场：猎隼之眼收拢
+ * ------------------------------------------------------------------ */
+
+.welcome {
+  --iris-x: 76%;
+  --iris-y: 26%;
+  --px: 0;
+  --py: 0;
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  background: #0a111b;
+  color: #f2f3f5;
+  font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  isolation: isolate;
+  /* 以猎隼眼睛为圆心的圆形遮罩；165% 确保静止时覆盖整个视口。 */
+  clip-path: circle(165% at var(--iris-x) var(--iris-y));
+  transition: clip-path 300ms cubic-bezier(0.72, 0, 0.84, 0) 40ms;
+  will-change: clip-path;
+}
+
+.welcome[data-leaving="true"] {
+  clip-path: circle(0% at var(--iris-x) var(--iris-y));
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------ 氛围层 */
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.aurora {
+  position: absolute;
+  right: -16vw;
+  top: -22vh;
+  width: 92vw;
+  height: 118vh;
+  background:
+    radial-gradient(closest-side at 52% 46%, rgba(55, 150, 255, 0.22), transparent 68%),
+    radial-gradient(closest-side at 38% 66%, rgba(20, 92, 170, 0.16), transparent 72%);
+  filter: blur(6px);
+  mix-blend-mode: screen;
+  opacity: 0.85;
+  animation: vhWAurora 18s ease-in-out infinite alternate;
+}
+
+.grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(150, 196, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(150, 196, 255, 0.05) 1px, transparent 1px);
+  background-size: 76px 76px;
+  -webkit-mask-image: radial-gradient(ellipse 72% 76% at 72% 42%, #000 0%, transparent 74%);
+  mask-image: radial-gradient(ellipse 72% 76% at 72% 42%, #000 0%, transparent 74%);
+  opacity: 0.7;
+}
+
+.grain {
+  position: absolute;
+  inset: -30%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.62'/%3E%3C/svg%3E");
+  opacity: 0.055;
+  mix-blend-mode: overlay;
+  animation: vhWGrain 7s steps(6) infinite;
+}
+
+.vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(118% 100% at 62% 44%, transparent 40%, rgba(3, 6, 10, 0.55) 100%),
+    linear-gradient(180deg, rgba(3, 7, 12, 0.32) 0%, transparent 18%, transparent 78%, rgba(3, 7, 12, 0.5) 100%);
+}
+
+.particles {
+  position: absolute;
+  inset: 0;
+}
+
+.particles span {
+  position: absolute;
+  border-radius: 50%;
+  background: #a6d4ff;
+  box-shadow: 0 0 10px rgba(82, 170, 255, 0.75);
+  opacity: 0;
+  animation-name: vhWMote;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+/* ------------------------------------------------------------ 取景框刻线 */
+.frame {
+  position: absolute;
+  inset: clamp(12px, 1.8vw, 26px);
+  z-index: 7;
+  pointer-events: none;
+}
+
+.frame i {
+  position: absolute;
+  width: clamp(10px, 1vw, 16px);
+  height: clamp(10px, 1vw, 16px);
+  border: 0 solid rgba(242, 243, 245, 0.18);
+}
+
+.frame i:nth-child(1) {
+  top: 0;
+  left: 0;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.frame i:nth-child(2) {
+  top: 0;
+  right: 0;
+  border-top-width: 1px;
+  border-right-width: 1px;
+}
+
+.frame i:nth-child(3) {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 1px;
+  border-left-width: 1px;
+}
+
+.frame i:nth-child(4) {
+  bottom: 0;
+  right: 0;
+  border-bottom-width: 1px;
+  border-right-width: 1px;
+}
+
+.frameCode {
+  position: absolute;
+  right: 2px;
+  bottom: 12px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  color: rgba(206, 222, 244, 0.32);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ 品牌 */
+.brand {
+  position: absolute;
+  top: clamp(22px, 5.5vh, 60px);
+  left: clamp(20px, 5vw, 96px);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1vw, 16px);
+  animation: vhWFadeIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+.brandMark {
+  width: 32px;
+  height: auto;
+  color: #f2f3f5;
+  flex: none;
+  filter: drop-shadow(0 0 18px rgba(120, 190, 255, 0.22));
+}
+
+.brandName {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.brandTag {
+  margin-left: clamp(4px, 0.4vw, 10px);
+  padding-left: clamp(10px, 1vw, 16px);
+  border-left: 1px solid rgba(242, 243, 245, 0.16);
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  color: rgba(206, 222, 244, 0.44);
+  white-space: nowrap;
+}
+
+/* ------------------------------------------------------------ 猎隼辉光 */
+.eyeGlow {
+  position: absolute;
+  left: var(--iris-x);
+  top: var(--iris-y);
+  z-index: 2;
+  width: clamp(280px, 29vw, 540px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) translate3d(calc(var(--px) * -12px), calc(var(--py) * -8px), 0);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(86, 176, 255, 0.34) 0%,
+    rgba(51, 156, 255, 0.15) 30%,
+    transparent 66%
+  );
+  filter: blur(14px);
+  mix-blend-mode: screen;
+  pointer-events: none;
+  animation: vhWEyeBreath 6.4s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------ 猎隼 */
+.art {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  animation: vhWFalconIn 1050ms cubic-bezier(0.22, 1, 0.36, 1) 100ms both;
+}
+
+.artInner {
+  --eye-x: 50%;
+  --eye-y: 50%;
+  --eye-mask: 0px;
+  position: absolute;
+  inset: 0;
+  transform: translate3d(calc(var(--px) * 10px), calc(var(--py) * 7px), 0) scale(1.012);
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1), filter 420ms ease;
+  /* 素材左边缘与背景做柔和过渡，消除图片矩形的竖向拼接痕。 */
+  -webkit-mask-image: linear-gradient(to right, transparent 26.5%, #000 42%);
+  mask-image: linear-gradient(to right, transparent 26.5%, #000 42%);
+}
+
+.welcome[data-leaving="true"] .artInner {
+  transform: translate3d(calc(var(--px) * 10px + 1.6vw), calc(var(--py) * 7px), 0) scale(1.075);
+  filter: blur(2px) brightness(1.08);
+  transition: transform 340ms cubic-bezier(0.4, 0, 0.2, 1), filter 340ms ease;
+}
+
+.artInner picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.falcon {
+  position: absolute;
+  left: 26.3vw;
+  top: calc(26vh - 20.6vw);
+  width: 97vw;
+  max-width: none;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
+}
+
+/* 眼部追踪层：同一份猎隼素材复制一份，只显示虹膜周围区域并随鼠标轻移。 */
+.gaze {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  -webkit-mask-image: radial-gradient(
+    circle var(--eye-mask) at var(--eye-x) var(--eye-y),
+    #000 0%,
+    #000 76%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    circle var(--eye-mask) at var(--eye-x) var(--eye-y),
+    #000 0%,
+    #000 76%,
+    transparent 100%
+  );
+}
+
+.artInner[data-gaze-ready="true"] .gaze {
+  opacity: 1;
+}
+
+.gazeShift {
+  position: absolute;
+  inset: 0;
+  transform: translate3d(var(--gaze-x, 0px), var(--gaze-y, 0px), 0);
+  will-change: transform;
+}
+
+.welcome[data-leaving="true"] .gaze {
+  opacity: 0;
+}
+
+.scanBeam {
+  position: absolute;
+  left: 30%;
+  top: -20%;
+  width: 34vw;
+  height: 150vh;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(146, 204, 255, 0.06),
+    rgba(188, 224, 255, 0.1),
+    transparent
+  );
+  transform: rotate(18deg);
+  filter: blur(10px);
+  mix-blend-mode: screen;
+  opacity: 0.7;
+  animation: vhWBeam 12s ease-in-out infinite alternate;
+}
+
+.artVeil {
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.03) 0 1px,
+    transparent 1px 3px
+  );
+  mix-blend-mode: overlay;
+  opacity: 0.5;
+  -webkit-mask-image: radial-gradient(ellipse 62% 72% at 74% 38%, #000 8%, transparent 78%);
+  mask-image: radial-gradient(ellipse 62% 72% at 74% 38%, #000 8%, transparent 78%);
+}
+
+/* ------------------------------------------------------------ 文案 */
+.copy {
+  position: absolute;
+  top: 50%;
+  left: 8vw;
+  z-index: 6;
+  transform: translateY(-50%);
+  max-width: min(48vw, 800px);
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: clamp(8px, 0.8vw, 12px);
+  margin: 0 0 clamp(14px, 1.8vw, 26px);
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  color: rgba(158, 192, 235, 0.74);
+  text-transform: uppercase;
+  animation: vhWFadeUp 520ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+
+.eyebrowDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #45a8ff;
+  box-shadow: 0 0 0 4px rgba(51, 156, 255, 0.12), 0 0 14px rgba(51, 156, 255, 0.85);
+  animation: vhWDot 2.8s ease-in-out infinite;
+}
+
+.eyebrowRule {
+  width: clamp(28px, 3vw, 56px);
+  height: 1px;
+  background: linear-gradient(90deg, rgba(111, 182, 255, 0.7), transparent);
+}
+
+.title {
+  margin: 0;
+  font-size: 72px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0;
+  color: #f2f3f5;
+}
+
+.titleLine {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.06em;
+  margin-bottom: -0.06em;
+  white-space: nowrap;
+}
+
+.titleText {
+  display: block;
+  transform-origin: 0 100%;
+}
+
+.titleA {
+  color: #f2f3f5;
+  background: linear-gradient(180deg, #ffffff 0%, #f0f3f7 46%, #b8c1cf 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: vhWTitleRise 720ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+  filter: drop-shadow(0 14px 40px rgba(0, 0, 0, 0.5));
+}
+
+.titleB {
+  color: #f2f3f5;
+  background: linear-gradient(
+    100deg,
+    #ffffff 0%,
+    #edf4ff 24%,
+    #a8ceff 42%,
+    #ffffff 56%,
+    #c6cfdc 80%,
+    #eef2f8 100%
+  );
+  background-size: 220% 100%;
+  background-position: 0% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation:
+    vhWTitleRise 720ms cubic-bezier(0.22, 1, 0.36, 1) 330ms both,
+    vhWTitleSheen 9s ease-in-out 1.4s infinite;
+  filter: drop-shadow(0 14px 40px rgba(0, 0, 0, 0.5));
+}
+
+.lede {
+  position: relative;
+  margin: clamp(14px, 2.2vw, 28px) 0 0;
+  padding-left: clamp(14px, 1.2vw, 20px);
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: #cbd2dd;
+  white-space: nowrap;
+  text-shadow: 0 2px 22px rgba(0, 0, 0, 0.55);
+  animation: vhWFadeUp 520ms cubic-bezier(0.22, 1, 0.36, 1) 480ms both;
+}
+
+.lede::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: clamp(6px, 0.55vw, 9px);
+  height: clamp(6px, 0.55vw, 9px);
+  border: 1px solid rgba(101, 176, 255, 0.85);
+  background: rgba(51, 156, 255, 0.18);
+  box-shadow: 0 0 14px rgba(51, 156, 255, 0.55);
+  transform: translateY(-50%) rotate(45deg);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 1.6vw, 24px);
+  margin-top: clamp(24px, 3.1vw, 48px);
+  animation: vhWFadeUp 460ms cubic-bezier(0.22, 1, 0.36, 1) 160ms both;
+}
+
+.enter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 190px;
+  height: 48px;
+  padding: 0 20px;
+  overflow: hidden;
+  border: none;
+  border-radius: 8px;
+  background: #f5f5f4;
+  color: #17181a;
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow:
+    0 14px 40px -16px rgba(51, 156, 255, 0.55),
+    0 2px 10px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  transition: background 140ms ease, transform 120ms ease, box-shadow 180ms ease;
+}
+
+.enter::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(120, 190, 255, 0.28) 44%,
+    rgba(255, 255, 255, 0.55) 50%,
+    rgba(120, 190, 255, 0.22) 56%,
+    transparent 78%
+  );
+  transform: translateX(-120%);
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.enter:hover {
+  background: #ffffff;
+  transform: translateY(-1px);
+  box-shadow:
+    0 18px 48px -14px rgba(51, 156, 255, 0.72),
+    0 6px 18px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 #ffffff;
+}
+
+.enter:hover::before {
+  transform: translateX(120%);
+}
+
+.enter:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.enter:focus-visible {
+  outline: 2px solid #339cff;
+  outline-offset: 4px;
+}
+
+.arrow {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.enter:hover .arrow {
+  transform: translateX(4px);
+}
+
+.enterNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: rgba(206, 222, 244, 0.46);
+  white-space: nowrap;
+}
+
+.enterNote i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #82c995;
+  box-shadow: 0 0 10px rgba(130, 201, 149, 0.8);
+}
+
+.pillars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px clamp(12px, 1.4vw, 22px);
+  margin: clamp(16px, 2vw, 26px) 0 0;
+  padding: 0;
+  list-style: none;
+  animation: vhWFadeUp 540ms cubic-bezier(0.22, 1, 0.36, 1) 700ms both;
+}
+
+.pillars li {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  color: rgba(222, 230, 242, 0.55);
+}
+
+.pillars li::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  background: #339cff;
+  transform: rotate(45deg);
+  opacity: 0.85;
+  box-shadow: 0 0 8px rgba(51, 156, 255, 0.55);
+}
+
+/* ------------------------------------------------------------ 颈部差异 */
+.diffWrap {
+  position: absolute;
+  right: clamp(20px, 5vw, 96px);
+  bottom: clamp(64px, 10.5vh, 120px);
+  z-index: 5;
+  width: clamp(270px, 26vw, 430px);
+  user-select: none;
+  animation: vhWFadeIn 520ms ease 760ms both;
+}
+
+.diff {
+  transform: translate3d(calc(var(--px) * -7px), calc(var(--py) * -5px), 0);
+  transition: transform 650ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+  filter: drop-shadow(0 22px 36px rgba(0, 0, 0, 0.5));
+}
+
+.welcome[data-leaving="true"] .diff {
+  opacity: 0;
+  transform: translate3d(calc(var(--px) * -7px + 18px), calc(var(--py) * -5px - 8px), 0);
+  transition: transform 260ms ease, opacity 220ms ease;
+}
+
+.diffCaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  color: rgba(200, 218, 240, 0.44);
+  white-space: nowrap;
+}
+
+.diffCaption::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #82c995;
+  box-shadow: 0 0 10px rgba(130, 201, 149, 0.8);
+}
+
+.diffRow {
+  display: grid;
+  grid-template-columns: 34px 16px minmax(0, 1fr);
+  align-items: center;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 5px;
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 14px;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.diffRow + .diffRow {
+  margin-top: 3px;
+}
+
+.diffDel {
+  background: rgba(72, 32, 37, 0.82);
+  border-color: rgba(232, 121, 121, 0.2);
+  color: #f2b8b8;
+}
+
+.diffAdd {
+  background: rgba(25, 60, 42, 0.82);
+  border-color: rgba(130, 201, 149, 0.2);
+  color: #bce8ca;
+}
+
+.diffLn {
+  color: rgba(242, 243, 245, 0.45);
+  text-align: right;
+  padding-right: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.diffSign {
+  font-weight: 600;
+}
+
+.diffDel .diffSign {
+  color: #f08f8f;
+}
+
+.diffAdd .diffSign {
+  color: #8fd5a6;
+}
+
+.diffCode {
+  font-family: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ------------------------------------------------------------ 收拢闪光 */
+.irisFlash {
+  position: absolute;
+  left: var(--iris-x);
+  top: var(--iris-y);
+  z-index: 8;
+  width: 38vmin;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%) scale(0.5);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(206, 234, 255, 0.95) 0%,
+    rgba(76, 168, 255, 0.55) 28%,
+    rgba(51, 156, 255, 0.12) 52%,
+    transparent 70%
+  );
+  opacity: 0;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+
+.welcome[data-leaving="true"] .irisFlash {
+  animation: vhWIrisFlash 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ------------------------------------------------------------ 关键帧 */
+@keyframes vhWFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes vhWFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes vhWTitleRise {
+  from {
+    opacity: 0;
+    transform: translateY(108%);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes vhWTitleSheen {
+  0%,
+  18% {
+    background-position: 0% 0;
+  }
+  62%,
+  100% {
+    background-position: 100% 0;
+  }
+}
+
+@keyframes vhWFalconIn {
+  from {
+    opacity: 0;
+    transform: translateX(16px) scale(1.02);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: blur(0);
+  }
+}
+
+@keyframes vhWAurora {
+  from {
+    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+    opacity: 0.72;
+  }
+  to {
+    transform: translate3d(-2.5vw, 2vh, 0) rotate(5deg) scale(1.06);
+    opacity: 0.95;
+  }
+}
+
+@keyframes vhWBeam {
+  from {
+    transform: translateX(-6vw) rotate(18deg);
+    opacity: 0.45;
+  }
+  to {
+    transform: translateX(7vw) rotate(18deg);
+    opacity: 0.8;
+  }
+}
+
+@keyframes vhWEyeBreath {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) translate3d(calc(var(--px) * -12px), calc(var(--py) * -8px), 0)
+      scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(-50%, -50%) translate3d(calc(var(--px) * -12px), calc(var(--py) * -8px), 0)
+      scale(1.08);
+  }
+}
+
+@keyframes vhWDot {
+  0%,
+  100% {
+    opacity: 0.6;
+    box-shadow: 0 0 0 4px rgba(51, 156, 255, 0.1), 0 0 10px rgba(51, 156, 255, 0.65);
+  }
+  50% {
+    opacity: 1;
+    box-shadow: 0 0 0 6px rgba(51, 156, 255, 0.14), 0 0 18px rgba(51, 156, 255, 0.95);
+  }
+}
+
+@keyframes vhWMote {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.8);
+  }
+  16% {
+    opacity: 0.55;
+  }
+  70% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--drift, 18px), -22vh, 0) scale(1.15);
+  }
+}
+
+@keyframes vhWGrain {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-2%, 1%, 0);
+  }
+  40% {
+    transform: translate3d(1%, -2%, 0);
+  }
+  60% {
+    transform: translate3d(-1%, 2%, 0);
+  }
+  80% {
+    transform: translate3d(2%, -1%, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vhWIrisFlash {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35);
+  }
+  32% {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.5);
+  }
+}
+
+/* ------------------------------------------------------------ 大屏 1600+ */
+@media (min-width: 1600px) {
+  .brandMark {
+    width: 38px;
+  }
+
+  .brandName {
+    font-size: 24px;
+  }
+
+  .brandTag {
+    font-size: 11px;
+  }
+
+  .eyebrow {
+    font-size: 12px;
+  }
+
+  .title {
+    font-size: 88px;
+  }
+
+  .lede {
+    font-size: 22px;
+  }
+
+  .enter {
+    min-width: 208px;
+    height: 52px;
+    padding: 0 22px;
+    font-size: 18px;
+  }
+
+  .enterNote {
+    font-size: 12px;
+  }
+
+  .pillars li {
+    font-size: 12px;
+  }
+
+  .diffWrap {
+    width: 420px;
+  }
+}
+
+/* ------------------------------------------------------------ 平板横屏 960–1199 */
+@media (max-width: 1199px) and (min-width: 960px) {
+  .welcome {
+    --iris-x: 75%;
+    --iris-y: 27%;
+  }
+
+  .title {
+    font-size: 50px;
+  }
+
+  .eyebrow {
+    margin-bottom: 14px;
+    font-size: 10px;
+  }
+
+  .lede {
+    font-size: 16px;
+    margin-top: 14px;
+  }
+
+  .actions {
+    margin-top: 22px;
+    gap: 14px;
+  }
+
+  .enter {
+    min-width: 150px;
+    height: 44px;
+    font-size: 16px;
+  }
+
+  .enterNote {
+    display: none;
+  }
+
+  .pillars {
+    margin-top: 16px;
+  }
+
+  .brandName {
+    font-size: 19px;
+  }
+
+  .brandMark {
+    width: 28px;
+  }
+
+  .brandTag {
+    font-size: 9px;
+  }
+
+  .falcon {
+    left: 25vw;
+    top: calc(26vh - 21.5vw);
+    width: 98vw;
+  }
+
+  .diffWrap {
+    right: 22px;
+    bottom: 44px;
+    width: min(32vw, 300px);
+  }
+
+  .diffRow {
+    height: 26px;
+    font-size: 12px;
+  }
+
+  .frameCode {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------ 窄屏：上文案、下猎隼 */
+@media (max-width: 959px) {
+  .welcome {
+    --iris-x: 43%;
+    --iris-y: 57%;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    min-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .backdrop .aurora {
+    width: 130vw;
+    height: 90vh;
+    right: -35vw;
+    top: 26vh;
+  }
+
+  .grid {
+    background-size: 56px 56px;
+  }
+
+  .frame {
+    display: none;
+  }
+
+  .brand {
+    position: relative;
+    top: auto;
+    left: auto;
+    grid-row: 1;
+    padding: 20px 22px 0;
+    gap: 10px;
+  }
+
+  .brandMark {
+    width: 26px;
+  }
+
+  .brandName {
+    font-size: 18px;
+  }
+
+  .brandTag {
+    display: none;
+  }
+
+  .copy {
+    position: relative;
+    top: auto;
+    left: auto;
+    grid-row: 2;
+    transform: none;
+    max-width: none;
+    padding: clamp(22px, 5.6vh, 68px) 22px 0;
+  }
+
+  .eyebrow {
+    margin-bottom: 12px;
+    font-size: 10px;
+    letter-spacing: 0.18em;
+  }
+
+  .title {
+    font-size: 44px;
+    line-height: 1.18;
+  }
+
+  .lede {
+    margin-top: 12px;
+    padding-left: 15px;
+    font-size: 16px;
+    white-space: normal;
+  }
+
+  .actions {
+    margin-top: 20px;
+    gap: 12px;
+  }
+
+  .enter {
+    min-width: 150px;
+    height: 44px;
+    font-size: 16px;
+    padding: 0 18px;
+  }
+
+  .enterNote {
+    display: none;
+  }
+
+  .pillars {
+    margin-top: 14px;
+    gap: 6px 14px;
+  }
+
+  .pillars li {
+    font-size: 11px;
+  }
+
+  .art {
+    position: relative;
+    inset: auto;
+    grid-row: 3;
+    min-height: 230px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+
+  .artInner {
+    position: absolute;
+    inset: 0;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .falcon {
+    position: absolute;
+    inset: 0;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 48% 26%;
+  }
+
+  .scanBeam {
+    left: 12%;
+    width: 80vw;
+    height: 110%;
+    opacity: 0.5;
+  }
+
+  .artVeil {
+    display: none;
+  }
+
+  .eyeGlow {
+    width: 64vw;
+    max-width: 520px;
+  }
+
+  .diffWrap {
+    grid-row: 3;
+    align-self: end;
+    justify-self: end;
+    right: auto;
+    bottom: auto;
+    z-index: 7;
+    width: min(280px, calc(100vw - 40px));
+    margin: 0 20px 18px 0;
+  }
+
+  .diffRow {
+    height: 26px;
+    font-size: 12px;
+  }
+
+  .diffCaption {
+    font-size: 9px;
+    margin-bottom: 6px;
+  }
+}
+
+/* 平板竖屏 768–959 */
+@media (min-width: 768px) and (max-width: 959px) {
+  .welcome {
+    --iris-x: 43%;
+    --iris-y: 56%;
+  }
+
+  .brand {
+    padding: 26px 32px 0;
+  }
+
+  .brandName {
+    font-size: 19px;
+    font-weight: 600;
+  }
+
+  .copy {
+    padding: 38px 34px 0;
+  }
+
+  .title {
+    font-size: 44px;
+  }
+
+  .pillars {
+    margin-top: 16px;
+  }
+
+  .enter {
+    min-width: 168px;
+  }
+
+  .diffWrap {
+    width: 290px;
+    margin: 0 28px 24px 0;
+  }
+
+  .diffRow {
+    font-size: 13px;
+  }
+}
+
+/* 手机 480 及以下 */
+@media (max-width: 480px) {
+  .welcome {
+    --iris-y: 57%;
+  }
+
+  .brand {
+    padding: 18px 20px 0;
+  }
+
+  .brandName {
+    font-size: 17px;
+  }
+
+  .copy {
+    padding: clamp(18px, 4.4vh, 44px) 22px 0;
+  }
+
+  .eyebrow {
+    gap: 8px;
+    margin-bottom: 10px;
+    font-size: 9px;
+    letter-spacing: 0.14em;
+  }
+
+  .eyebrowRule {
+    width: 22px;
+  }
+
+  .title {
+    font-size: 36px;
+  }
+
+  .lede {
+    font-size: 14px;
+  }
+
+  .actions {
+    margin-top: 18px;
+  }
+
+  .enter {
+    min-width: 140px;
+    height: 44px;
+    font-size: 15px;
+  }
+
+  .pillars {
+    margin-top: 12px;
+    gap: 5px 12px;
+  }
+
+  .pillars li {
+    font-size: 10px;
+  }
+
+  .art {
+    min-height: 200px;
+  }
+
+  .falcon {
+    object-position: 52% 18%;
+  }
+
+  .diffWrap {
+    width: min(270px, calc(100vw - 40px));
+    margin: 0 20px 16px 0;
+  }
+
+  .diffRow {
+    height: 26px;
+    font-size: 12px;
+  }
+
+  .diffCaption {
+    display: none;
+  }
+}
+
+/* 矮屏手机：猎隼区域更高，眼睛位置相应下移 */
+@media (max-width: 480px) and (max-height: 700px) {
+  .welcome {
+    --iris-y: 66%;
+  }
+}
+
+/* 矮横屏：仍保持左右构图，压缩垂直留白保证入口可见 */
+@media (max-width: 959px) and (max-height: 520px) and (orientation: landscape) {
+  .welcome {
+    --iris-x: 43%;
+    --iris-y: 31%;
+    display: block;
+  }
+
+  .brand {
+    position: absolute;
+    top: 16px;
+    left: 22px;
+    padding: 0;
+  }
+
+  .copy {
+    position: absolute;
+    top: 52%;
+    left: 6vw;
+    transform: translateY(-50%);
+    padding: 0;
+  }
+
+  .eyebrow {
+    margin-bottom: 8px;
+    font-size: 9px;
+  }
+
+  .title {
+    font-size: 34px;
+  }
+
+  .lede {
+    font-size: 13px;
+    margin-top: 8px;
+    padding-left: 13px;
+  }
+
+  .actions {
+    margin-top: 12px;
+  }
+
+  .enter {
+    height: 40px;
+    min-width: 132px;
+    font-size: 14px;
+  }
+
+  .pillars {
+    display: none;
+  }
+
+  .art {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    min-height: 0;
+  }
+
+  .falcon {
+    object-fit: cover;
+    object-position: 89% 26%;
+  }
+
+  .artVeil {
+    display: block;
+    background: linear-gradient(
+      90deg,
+      rgba(8, 15, 25, 0.96) 0%,
+      rgba(8, 15, 25, 0.86) 32%,
+      rgba(8, 15, 25, 0.24) 58%,
+      transparent 82%
+    );
+    mix-blend-mode: normal;
+    opacity: 1;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .diffWrap {
+    position: absolute;
+    grid-row: auto;
+    right: 18px;
+    bottom: 14px;
+    width: 230px;
+    margin: 0;
+  }
+
+  .diffRow {
+    height: 22px;
+    font-size: 11px;
+  }
+
+  .diffCaption {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------ 加载态（React BootLoader） */
+.boot {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+}
+
+.bootInner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.bootMark {
+  width: 44px;
+  height: 28px;
+  color: var(--text);
+  animation: vhWBootIn 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.bootText {
+  font-size: 12px;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+@keyframes vhWBootIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------------------------------------ 减少动态效果 */
+@media (prefers-reduced-motion: reduce) {
+  .welcome {
+    clip-path: none;
+    transition: none;
+  }
+
+  .welcome[data-leaving="true"] {
+    clip-path: none;
+    opacity: 0;
+  }
+
+  .brand,
+  .eyebrow,
+  .titleA,
+  .titleB,
+  .lede,
+  .actions,
+  .pillars,
+  .art,
+  .diffWrap,
+  .bootMark {
+    animation: none;
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+
+  .artInner,
+  .diff,
+  .eyeGlow,
+  .aurora,
+  .grain,
+  .scanBeam,
+  .particles span {
+    animation: none;
+    transition: none;
+    transform: none;
+  }
+
+  .particles,
+  .irisFlash,
+  .gaze {
+    display: none;
+  }
+}
