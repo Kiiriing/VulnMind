@@ -1,12 +1,27 @@
 import type {
+  AccountBundle,
+  AccountOverview,
+  AccountPreferences,
+  AnnouncementAdmin,
+  AnnouncementItem,
   AuthResponse,
+  CheckinResult,
+  FeedbackAdminItem,
+  FeedbackItem,
   Finding,
   FindingDetail,
   HealthInfo,
+  NotificationSummary,
+  PlatformModelAdmin,
+  PointsGrantPage,
+  PointsLedgerPage,
   Overview,
   PatchBrief,
   PatchDetail,
-  Project,
+  PetEquipment,
+  PetInteractionResult,
+  PetPreferences,
+  PetSnapshot,
   ProviderSettings,
   Scan,
   ScanDetail,
@@ -26,9 +41,11 @@ const TOKEN_KEY = "vulnhunter.token";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -44,27 +61,33 @@ export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY);
 }
 
-function extractDetail(payload: unknown): string {
-  if (!payload) return "";
-  if (typeof payload === "string") return payload;
+function extractError(payload: unknown): { message: string; code?: string } {
+  if (!payload) return { message: "" };
+  if (typeof payload === "string") return { message: payload };
   if (Array.isArray(payload)) {
-    return payload
-      .map((item) => {
-        if (item && typeof item === "object" && "msg" in item) {
-          return String((item as { msg: unknown }).msg);
-        }
-        return "";
-      })
-      .filter(Boolean)
-      .join("; ");
+    return {
+      message: payload
+        .map((item) => {
+          if (item && typeof item === "object" && "msg" in item) {
+            return String((item as { msg: unknown }).msg);
+          }
+          return "";
+        })
+        .filter(Boolean)
+        .join("; "),
+    };
   }
   if (typeof payload === "object" && "detail" in payload) {
-    return extractDetail((payload as { detail: unknown }).detail);
+    return extractError((payload as { detail: unknown }).detail);
   }
   if (typeof payload === "object" && "message" in payload) {
-    return String((payload as { message: unknown }).message);
+    const record = payload as { message: unknown; code?: unknown };
+    return {
+      message: String(record.message),
+      code: typeof record.code === "string" ? record.code : undefined,
+    };
   }
-  return "";
+  return { message: "" };
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -77,18 +100,23 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, { ...options, headers });
   if (response.status === 401) {
     clearToken();
-    if (!path.includes("/auth/login")) {
-      window.location.href = "/login";
+    // 仅在携带过期令牌时重新加载，让访客浏览不会因未登录请求陷入刷新循环。
+    if (token && !path.includes("/auth/login")) {
+      window.location.reload();
     }
   }
   if (!response.ok) {
-    let detail = "";
+    let detail: { message: string; code?: string } = { message: "" };
     try {
-      detail = extractDetail(await response.json());
+      detail = extractError(await response.json());
     } catch {
-      detail = response.statusText;
+      detail = { message: response.statusText };
     }
-    throw new ApiError(response.status, detail || `请求失败（${response.status}）`);
+    throw new ApiError(
+      response.status,
+      detail.message || `请求失败（${response.status}）`,
+      detail.code,
+    );
   }
   if (response.status === 204) return undefined as T;
   const contentType = response.headers.get("content-type") || "";
@@ -108,14 +136,10 @@ export const api = {
       body: JSON.stringify({ email, name, password }),
     }),
   me: () => request<User>("/api/auth/me"),
+  updateProfile: (payload: { name?: string; avatar?: string }) =>
+    request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) }),
   health: () => request<HealthInfo>("/api/health"),
   overview: () => request<Overview>("/api/overview"),
-
-  projects: {
-    list: () => request<Project[]>("/api/projects"),
-    create: (name: string, description = "") =>
-      request<Project>("/api/projects", { method: "POST", body: JSON.stringify({ name, description }) }),
-  },
 
   sources: {
     list: (projectId?: string) =>
@@ -152,7 +176,6 @@ export const api = {
     remove: (id: string) => request<void>(`/api/scans/${id}`, { method: "DELETE" }),
     cancel: (id: string) => request<Scan>(`/api/scans/${id}/cancel`, { method: "POST" }),
     retry: (id: string) => request<Scan>(`/api/scans/${id}/retry`, { method: "POST" }),
-    report: (id: string) => request<{ markdown: string; status: string; summary: string }>(`/api/scans/${id}/report`),
   },
 
   findings: {
@@ -243,7 +266,135 @@ export const api = {
       return `/api/usage/export?${query.toString()}`;
     },
   },
+
+  account: {
+    overview: () => request<AccountOverview>("/api/account"),
+    updatePreferences: (payload: Partial<AccountPreferences>) =>
+      request<AccountPreferences>("/api/account/preferences", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    updateModelSource: (payload: { source: "builtin" | "personal"; builtin_model_id?: string }) =>
+      request<AccountOverview>("/api/account/model-source", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+  },
+
+  points: {
+    ledger: (limit = 50, offset = 0) =>
+      request<PointsLedgerPage>(`/api/points/ledger?limit=${limit}&offset=${offset}`),
+    grants: (limit = 100, offset = 0) =>
+      request<PointsGrantPage>(`/api/points/grants?limit=${limit}&offset=${offset}`),
+    checkin: () => request<CheckinResult>("/api/points/checkin", { method: "POST" }),
+  },
+
+  pet: {
+    snapshot: () => request<PetSnapshot>("/api/pet"),
+    patch: (payload: {
+      revision: number;
+      nickname?: string;
+      preferences?: Partial<PetPreferences>;
+    }) =>
+      request<PetSnapshot>("/api/pet", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }),
+    interact: (payload: {
+      event_id: string;
+      action: "pet" | "feed" | "play";
+      expected_day: string;
+    }) =>
+      request<PetInteractionResult>("/api/pet/interact", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+    updateEquipment: (payload: { revision: number; equipment: PetEquipment }) =>
+      request<PetSnapshot>("/api/pet/equipment", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }),
+  },
+
+  notifications: {
+    summary: () => request<NotificationSummary>("/api/notifications/summary"),
+    announcements: () => request<AnnouncementItem[]>("/api/notifications/announcements"),
+    markRead: (id: string) =>
+      request<NotificationSummary>(`/api/notifications/announcements/${id}/read`, {
+        method: "POST",
+      }),
+    markAllRead: () =>
+      request<NotificationSummary>("/api/notifications/read-all", { method: "POST" }),
+  },
+
+  feedback: {
+    create: (payload: { kind: string; title: string; body: string; page_path: string }) =>
+      request<FeedbackItem>("/api/feedback", { method: "POST", body: JSON.stringify(payload) }),
+    mine: () => request<FeedbackItem[]>("/api/feedback/mine"),
+    markRead: (id: string) =>
+      request<FeedbackItem>(`/api/feedback/${id}/read`, { method: "POST" }),
+  },
+
+  admin: {
+    models: {
+      list: () => request<PlatformModelAdmin[]>("/api/admin/models"),
+      create: (payload: Record<string, unknown>) =>
+        request<PlatformModelAdmin>("/api/admin/models", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      update: (id: string, payload: Record<string, unknown>) =>
+        request<PlatformModelAdmin>(`/api/admin/models/${id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        }),
+      remove: (id: string) => request<void>(`/api/admin/models/${id}`, { method: "DELETE" }),
+      test: (id: string) =>
+        request<{ ok: boolean; model: string; sample: string; latency_ms: number }>(
+          `/api/admin/models/${id}/test`,
+          { method: "POST" },
+        ),
+    },
+    announcements: {
+      list: () => request<AnnouncementAdmin[]>("/api/admin/announcements"),
+      create: (payload: { title: string; body: string }) =>
+        request<AnnouncementAdmin>("/api/admin/announcements", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }),
+      update: (id: string, payload: { title: string; body: string }) =>
+        request<AnnouncementAdmin>(`/api/admin/announcements/${id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        }),
+      publish: (id: string) =>
+        request<AnnouncementAdmin>(`/api/admin/announcements/${id}/publish`, { method: "POST" }),
+      withdraw: (id: string) =>
+        request<AnnouncementAdmin>(`/api/admin/announcements/${id}/withdraw`, { method: "POST" }),
+      remove: (id: string) =>
+        request<void>(`/api/admin/announcements/${id}`, { method: "DELETE" }),
+    },
+    feedback: {
+      list: (status?: string) =>
+        request<FeedbackAdminItem[]>(`/api/admin/feedback${status ? `?status=${status}` : ""}`),
+      setStatus: (id: string, status: string) =>
+        request<FeedbackAdminItem>(`/api/admin/feedback/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status }),
+        }),
+      reply: (id: string, body: string) =>
+        request<FeedbackAdminItem>(`/api/admin/feedback/${id}/replies`, {
+          method: "POST",
+          body: JSON.stringify({ body }),
+        }),
+    },
+  },
 };
+
+export async function fetchAccountBundle(): Promise<AccountBundle> {
+  const [overview, summary] = await Promise.all([api.account.overview(), api.notifications.summary()]);
+  return { overview, summary };
+}
 
 export async function downloadWithAuth(path: string, filename: string): Promise<void> {
   const token = getToken();
@@ -264,7 +415,7 @@ export async function downloadWithAuth(path: string, filename: string): Promise<
   URL.revokeObjectURL(url);
 }
 
-export interface StreamHandlers {
+interface StreamHandlers {
   onEvent: (event: ScanEvent) => void;
   onState: (state: { status: string; stage: string; progress: number }) => void;
   onDone?: () => void;

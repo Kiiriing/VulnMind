@@ -1,12 +1,5 @@
-import type { FindingStatus, ScanStatus, Severity } from "../api/types";
-
-export const SEVERITY_LABEL: Record<Severity, string> = {
-  critical: "严重",
-  high: "高危",
-  medium: "中危",
-  low: "低危",
-  info: "提示",
-};
+import type { FindingStatus, Language, ScanStatus, Severity } from "../api/types";
+import { getRuntimeLanguage, translate } from "./i18n";
 
 export const SEVERITY_RANK: Record<Severity, number> = {
   critical: 0,
@@ -16,46 +9,41 @@ export const SEVERITY_RANK: Record<Severity, number> = {
   info: 4,
 };
 
-export const SCAN_STATUS_LABEL: Record<ScanStatus, string> = {
-  queued: "排队中",
-  running: "进行中",
-  completed: "已完成",
-  failed: "失败",
-  cancelled: "已取消",
-};
+/** 状态与等级标签：跟随当前界面语言，切换语言后随组件重渲染更新。 */
+export function severityLabel(severity: Severity | string): string {
+  const key = `severity.${severity}`;
+  const label = translate(key);
+  return label === key ? severity : label;
+}
 
-export const FINDING_STATUS_LABEL: Record<FindingStatus, string> = {
-  open: "待处理",
-  deferred: "已暂缓",
-  accepted: "已接受修复",
-};
+export function scanStatusLabel(status: ScanStatus | string): string {
+  const key = `scan.status.${status}`;
+  const label = translate(key);
+  return label === key ? status : label;
+}
+
+export function findingStatusLabel(status: FindingStatus | string): string {
+  const key = `finding.status.${status}`;
+  const label = translate(key);
+  return label === key ? status : label;
+}
 
 export function patchStatusLabel(status: string): string {
-  switch (status) {
-    case "draft":
-      return "待审阅";
-    case "accepted":
-      return "已接受";
-    case "discarded":
-      return "已放弃";
-    case "superseded":
-      return "已被新版本替代";
-    default:
-      return status;
-  }
+  const key = `patch.status.${status}`;
+  const label = translate(key);
+  return label === key ? status : label;
 }
 
 export function verificationLabel(state: string): string {
-  switch (state) {
-    case "verified":
-      return "本地验证通过";
-    case "failed":
-      return "本地验证失败";
-    case "pending":
-      return "待本地验证";
-    default:
-      return state;
-  }
+  const key = `verify.state.${state}`;
+  const label = translate(key);
+  return label === key ? state : label;
+}
+
+export function formatPointsMultiplier(rate: number | string | null | undefined): string {
+  const value = Number(rate);
+  if (!Number.isFinite(value)) return "0";
+  return String(Number((value / 10).toFixed(3)));
 }
 
 export function parseDate(value: string | null | undefined): Date | null {
@@ -65,9 +53,18 @@ export function parseDate(value: string | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-export function formatDateTime(value: string | null | undefined): string {
+export function formatDateTime(value: string | null | undefined, language?: Language): string {
   const date = parseDate(value);
-  if (!date) return "-";
+  if (!date) return language ? "—" : "-";
+  if (language) {
+    return new Intl.DateTimeFormat(language === "en" ? "en-US" : "zh-CN", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  }
   const pad = (input: number) => String(input).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
     date.getHours(),
@@ -79,13 +76,18 @@ export function relativeTime(value: string | null | undefined): string {
   if (!date) return "-";
   const delta = Date.now() - date.getTime();
   const minutes = Math.round(delta / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1) return translate("time.just_now");
+  if (minutes < 60) return translate("time.minutes_ago", { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
+  if (hours < 24) return translate("time.hours_ago", { count: hours });
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days} 天前`;
-  return formatDateTime(value);
+  if (days < 30) return translate("time.days_ago", { count: days });
+  return formatDateTime(value, getRuntimeLanguage());
+}
+
+export function formatNumber(value: number, language?: Language): string {
+  const lang = language ?? getRuntimeLanguage();
+  return new Intl.NumberFormat(lang === "en" ? "en-US" : "zh-CN").format(value);
 }
 
 export function formatBytes(value: number | null | undefined): string {

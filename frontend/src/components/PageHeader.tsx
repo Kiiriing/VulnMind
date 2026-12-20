@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAccount } from "../lib/account";
 
 export function PageHeader({
   title,
@@ -12,13 +13,14 @@ export function PageHeader({
   actions?: ReactNode;
   back?: string;
 }) {
+  const { t } = useAccount();
   const navigate = useNavigate();
   return (
     <div className="page-header">
       <div>
         {back ? (
           <button className="btn btn-ghost btn-sm" style={{ marginBottom: 8 }} onClick={() => navigate(back)}>
-            ← 返回
+            {t("common.back_arrow")}
           </button>
         ) : null}
         <h1 className="page-title">{title}</h1>

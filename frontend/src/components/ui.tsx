@@ -1,20 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FindingStatus, PatchStatus, ScanStatus, Severity } from "../api/types";
 import {
-  FINDING_STATUS_LABEL,
-  SCAN_STATUS_LABEL,
-  SEVERITY_LABEL,
+  findingStatusLabel,
   patchStatusLabel,
+  scanStatusLabel,
+  severityLabel,
   verificationLabel,
 } from "../lib/format";
+import { useAccount } from "../lib/account";
 
 export function SeverityChip({ severity }: { severity: Severity }) {
-  return <span className={`chip chip-${severity}`}>{SEVERITY_LABEL[severity] ?? severity}</span>;
+  useAccount();
+  return <span className={`chip chip-${severity}`}>{severityLabel(severity)}</span>;
 }
 
 export function ScanStatusChip({ status }: { status: ScanStatus | string }) {
+  useAccount();
   const className =
     status === "completed"
       ? "chip-success"
@@ -25,22 +28,24 @@ export function ScanStatusChip({ status }: { status: ScanStatus | string }) {
           : "chip-muted";
   return (
     <span className={`chip ${className}`}>
-      {SCAN_STATUS_LABEL[status as ScanStatus] ?? status}
+      {scanStatusLabel(status)}
     </span>
   );
 }
 
 export function FindingStatusChip({ status }: { status: FindingStatus | string }) {
+  useAccount();
   const className =
     status === "accepted" ? "chip-success" : status === "deferred" ? "chip-warn" : "chip-muted";
   return (
     <span className={`chip ${className}`}>
-      {FINDING_STATUS_LABEL[status as FindingStatus] ?? status}
+      {findingStatusLabel(status)}
     </span>
   );
 }
 
 export function PatchStatusChip({ status }: { status: PatchStatus | string }) {
+  useAccount();
   const className =
     status === "accepted"
       ? "chip-success"
@@ -53,6 +58,7 @@ export function PatchStatusChip({ status }: { status: PatchStatus | string }) {
 }
 
 export function VerificationChip({ state }: { state: string }) {
+  useAccount();
   const className =
     state === "verified" ? "chip-success" : state === "failed" ? "chip-danger" : "chip-warn";
   return (
@@ -99,9 +105,12 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
+  const { t } = useAccount();
   const [closing, setClosing] = useState(false);
   const closingRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -113,13 +122,41 @@ export function Modal({
   };
 
   useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const selector =
+      'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const focusFirst = () => {
+      const target = dialog?.querySelector<HTMLElement>(selector);
+      (target ?? dialog)?.focus();
+    };
+    const focusTimer = window.setTimeout(focusFirst, 30);
     const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") requestClose();
+      if (event.key === "Escape") {
+        requestClose();
+        return;
+      }
+      if (event.key !== "Tab" || !dialog) return;
+      const elements = Array.from(dialog.querySelectorAll<HTMLElement>(selector)).filter(
+        (el) => el.offsetParent !== null,
+      );
+      if (!elements.length) return;
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", handler);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener("keydown", handler);
       if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (previous && document.contains(previous)) previous.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -129,10 +166,19 @@ export function Modal({
       className={`modal-backdrop${closing ? " is-closing" : ""}`}
       onMouseDown={(event) => event.target === event.currentTarget && requestClose()}
     >
-      <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true">
+      <div
+        ref={dialogRef}
+        className={`modal ${wide ? "wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+      >
         <div className="modal-head">
-          <h3 className="modal-title">{title}</h3>
-          <button className="side-close" onClick={requestClose} aria-label="关闭">
+          <h3 className="modal-title" id={titleId}>
+            {title}
+          </h3>
+          <button className="side-close" onClick={requestClose} aria-label={t("common.close")}>
             ×
           </button>
         </div>
@@ -145,7 +191,7 @@ export function Modal({
   );
 }
 
-export interface SelectOption {
+interface SelectOption {
   value: string;
   label: string;
 }
@@ -154,10 +200,9 @@ export function Select({
   value,
   options,
   onChange,
-  placeholder = "请选择",
+  placeholder,
   width,
   className = "",
-  disabled = false,
   ariaLabel,
 }: {
   value: string;
@@ -166,9 +211,10 @@ export function Select({
   placeholder?: string;
   width?: number | string;
   className?: string;
-  disabled?: boolean;
   ariaLabel?: string;
 }) {
+  const { t } = useAccount();
+  const resolvedPlaceholder = placeholder ?? t("common.select_placeholder");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [anchor, setAnchor] = useState<{
@@ -180,6 +226,7 @@ export function Select({
   } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listboxId = useId();
 
   const selectedIndex = options.findIndex((option) => option.value === value);
   const selected = selectedIndex >= 0 ? options[selectedIndex] : undefined;
@@ -188,16 +235,18 @@ export function Select({
     const trigger = triggerRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
-    const estimated = Math.min(options.length * 34 + 10, 292);
+    const estimated = Math.min(options.length * 35 + 14, 300);
     const drop =
       rect.bottom + 6 + estimated > window.innerHeight - 8 && rect.top - 6 - estimated > 8
         ? "up"
         : "down";
+    const width = Math.min(Math.max(rect.width, 168), window.innerWidth - 16);
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - width - 8);
     setAnchor({
-      left: rect.left,
+      left,
       top: rect.bottom + 6,
       bottom: window.innerHeight - rect.top + 6,
-      width: rect.width,
+      width,
       drop,
     });
   };
@@ -208,7 +257,6 @@ export function Select({
   };
 
   const openMenu = () => {
-    if (disabled) return;
     measure();
     setActive(selectedIndex >= 0 ? selectedIndex : 0);
     setOpen(true);
@@ -252,7 +300,6 @@ export function Select({
   }, [open, active]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (disabled) return;
     if (!open) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
         event.preventDefault();
@@ -299,14 +346,15 @@ export function Select({
         type="button"
         className={`select ui-select ${selected ? "" : "placeholder"} ${open ? "open" : ""} ${className}`}
         style={{ width: width ?? "100%" }}
-        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listboxId : undefined}
         aria-label={ariaLabel}
+        title={selected ? selected.label : resolvedPlaceholder}
         onClick={() => (open ? close() : openMenu())}
         onKeyDown={onKeyDown}
       >
-        <span className="ui-select-value">{selected ? selected.label : placeholder}</span>
+        <span className="ui-select-value">{selected ? selected.label : resolvedPlaceholder}</span>
         <span className="ui-select-caret" aria-hidden="true">
           <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6">
             <path d="M2.5 4.5 6 8l3.5-3.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -317,6 +365,7 @@ export function Select({
         ? createPortal(
             <div
               ref={menuRef}
+              id={listboxId}
               className={`ui-select-menu drop-${anchor.drop}`}
               style={menuStyle}
               role="listbox"

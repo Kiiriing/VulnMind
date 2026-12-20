@@ -3,24 +3,256 @@ export type ScanStatus = "queued" | "running" | "completed" | "failed" | "cancel
 export type FindingStatus = "open" | "deferred" | "accepted";
 export type PatchStatus = "draft" | "accepted" | "discarded" | "superseded";
 
+export type MemberTier = "free" | "plus" | "pro";
+export type Language = "zh" | "en";
+
 export interface User {
   id: string;
   email: string;
   name: string;
+  avatar: string;
+  tier?: MemberTier;
+  is_admin?: boolean;
+}
+
+export interface AccountPreferences {
+  language: Language;
+  theme: "" | "dark" | "light";
+  pet_visible: boolean;
+  pet_interactive: boolean;
+  reduce_motion: boolean;
+  restore_last_page: boolean;
+  notify_system: boolean;
+  notify_feedback: boolean;
+}
+
+interface PointsStatus {
+  balance: number;
+  checked_in_today: boolean;
+  reward: number;
+  today: string;
+}
+
+interface PointsLedgerItem {
+  id: string;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  ref_id: string | null;
+  model: string;
+  note: string;
+  tokens_in: number;
+  tokens_out: number;
+  created_at: string;
+}
+
+export interface PointsLedgerPage {
+  total: number;
+  balance: number;
+  items: PointsLedgerItem[];
+}
+
+interface PointsGrantItem {
+  id: string;
+  reason: string;
+  amount: number;
+  remaining: number;
+  status: "active" | "used" | "expired" | string;
+  ref_id: string | null;
+  note: string;
+  granted_at: string;
+  expires_at: string | null;
+  expired_at: string | null;
+}
+
+export interface PointsGrantPage {
+  total: number;
+  items: PointsGrantItem[];
+}
+
+export interface CheckinResult extends PointsStatus {
+  already_checked_in: boolean;
+  ledger_item: PointsLedgerItem | null;
+}
+
+interface PlatformModelOption {
+  id: string;
+  display_name: string;
+  model_id: string;
+  min_tier: MemberTier;
+  tier_label: string;
+  locked: boolean;
+  description: string;
+  points_per_1k: number;
+}
+
+export interface PlatformModelAdmin {
+  id: string;
+  display_name: string;
+  model_id: string;
+  base_url: string;
+  api_key_masked: string;
+  api_key_set: boolean;
+  min_tier: MemberTier;
+  tier_label: string;
+  enabled: boolean;
+  points_per_1k: number;
+  is_locked?: boolean;
+  description: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TierInfo {
+  key: MemberTier;
+  label: string;
+  current: boolean;
+  open: boolean;
+  models: string[];
+}
+
+interface ModelStatus {
+  effective_source: "builtin" | "personal" | "none";
+  configured: boolean;
+  label: string;
+  reason: string;
+  builtin_model_id: string | null;
+  builtin_model_name: string;
+  personal_configured: boolean;
+  personal_model: string;
+}
+
+export interface AccountOverview {
+  user: User;
+  tier: MemberTier;
+  tier_label: string;
+  is_admin: boolean;
+  points: PointsStatus;
+  preferences: AccountPreferences;
+  model: ModelStatus;
+  models: PlatformModelOption[];
+  tiers: TierInfo[];
+}
+
+interface NotificationEvent {
+  id: string;
+  occurred_at: string | null;
+  unread: boolean;
+}
+
+export interface NotificationSummary {
+  system_unread: number;
+  feedback_unread: number;
+  unread_total: number;
+  admin_pending_feedback: number;
+  latest_announcement?: NotificationEvent | null;
+  latest_owner_reply?: NotificationEvent | null;
+}
+
+export interface PetPreferences {
+  speech_enabled: boolean;
+  message_enabled: boolean;
+  rest_enabled: boolean;
+  roam_enabled: boolean;
+}
+
+export interface PetEquipment {
+  head: string;
+  neck: string;
+  plumage: string;
+  effect: string;
+}
+
+export interface PetToday {
+  day: string;
+  checked_in: boolean;
+  first_interaction: boolean;
+  used: Record<string, number>;
+  earned: number;
+}
+
+export interface PetSnapshot {
+  nickname: string;
+  revision: number;
+  affinity: number;
+  level: number;
+  next_threshold: number | null;
+  today: PetToday;
+  preferences: PetPreferences;
+  equipment: PetEquipment;
+  unlocked: string[];
+}
+
+export interface PetInteractionResult {
+  event_id: string;
+  action: "pet" | "feed" | "play";
+  replayed: boolean;
+  capped: boolean;
+  delta: number;
+  first_delta: number;
+  newly_unlocked: string[];
+  snapshot: PetSnapshot;
+}
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  body: string;
+  published_at: string | null;
+  created_at: string;
+  read: boolean;
+}
+
+export interface AnnouncementAdmin {
+  id: string;
+  title: string;
+  body: string;
+  status: "draft" | "published" | "withdrawn";
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  published_at: string | null;
+}
+
+type FeedbackStatus = "pending" | "in_progress" | "resolved";
+export type FeedbackKind = "bug" | "suggestion" | "other";
+
+interface FeedbackReply {
+  id: string;
+  author_id: string;
+  author_role: "admin" | "user";
+  body: string;
+  created_at: string;
+}
+
+export interface FeedbackItem {
+  id: string;
+  owner_id: string;
+  kind: FeedbackKind;
+  title: string;
+  body: string;
+  page_path: string;
+  status: FeedbackStatus;
+  created_at: string;
+  updated_at: string;
+  unread: boolean;
+  replies: FeedbackReply[];
+}
+
+export interface FeedbackAdminItem extends FeedbackItem {
+  owner_email: string;
+  owner_name: string;
+}
+
+export interface AccountBundle {
+  overview: AccountOverview;
+  summary: NotificationSummary;
 }
 
 export interface AuthResponse {
   token: string;
   user: User;
-}
-
-export interface Project {
-  id: string;
-  name: string;
-  description: string;
-  created_at: string;
-  scan_count: number;
-  finding_count: number;
 }
 
 export interface SourceVersion {
@@ -110,7 +342,7 @@ export interface ScanDetail extends Scan {
   snapshot: Record<string, unknown>;
 }
 
-export interface Evidence {
+interface Evidence {
   kind: string;
   path?: string | null;
   url?: string | null;
@@ -123,7 +355,7 @@ export interface Evidence {
   candidates?: { path: string; line: number }[];
 }
 
-export interface SourceMatch {
+interface SourceMatch {
   id: string;
   finding_id: string;
   source_version_id: string;
@@ -243,7 +475,7 @@ export interface Overview {
   model_configured: boolean;
 }
 
-export interface UsageCallDay {
+interface UsageCallDay {
   date: string;
   calls: number;
 }
@@ -253,6 +485,8 @@ export interface UsageSummary {
   tokens_in: number;
   tokens_out: number;
   calls: number;
+  favorite_model?: string | null;
+  favorite_model_calls?: number;
   scan_calls: number;
   patch_calls: number;
   calls_7d: number;
@@ -264,7 +498,7 @@ export interface UsageSummary {
   current_streak_days: number;
 }
 
-export interface UsageDay {
+interface UsageDay {
   date: string;
   tokens: number;
 }
@@ -285,6 +519,12 @@ export interface UsageRecord {
   tokens_in: number;
   tokens_out: number;
   tokens_total: number;
+  scan_id?: string | null;
+  project_id?: string | null;
+  project_name?: string;
+  objective?: string;
+  source?: string;
+  points_cost?: number;
 }
 
 export interface UsageRecords {
