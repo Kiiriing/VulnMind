@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from app.core.config import settings
@@ -19,7 +19,6 @@ class Target:
     scheme: str
     host: str
     port: int
-    resolved_ips: List[str]
 
 
 def _is_public_ip(value: str) -> bool:
@@ -71,7 +70,7 @@ def resolve_target(raw: str, allow_private: Optional[bool] = None) -> Target:
     if _is_literal_ip(host):
         if not _is_public_ip(host) and not allow_private:
             raise TargetRejected("目标 IP 属于内网或保留地址，默认禁止访问")
-        return Target(url=url, scheme=scheme, host=host, port=port, resolved_ips=[host])
+        return Target(url=url, scheme=scheme, host=host, port=port)
 
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
@@ -85,7 +84,7 @@ def resolve_target(raw: str, allow_private: Optional[bool] = None) -> Target:
         for ip in ips:
             if not _is_public_ip(ip):
                 raise TargetRejected("域名解析到内网地址 {}，默认禁止访问".format(ip))
-    return Target(url=url, scheme=scheme, host=host, port=port, resolved_ips=ips)
+    return Target(url=url, scheme=scheme, host=host, port=port)
 
 
 def _is_literal_ip(host: str) -> bool:
@@ -94,20 +93,3 @@ def _is_literal_ip(host: str) -> bool:
         return True
     except ValueError:
         return False
-
-
-def scope_host(url: str) -> Tuple[str, int]:
-    target = resolve_target(url)
-    return target.host, target.port
-
-
-def ensure_same_scope(root_url: str, candidate: str) -> str:
-    """Keep redirects/tool targets on the authorised host."""
-    root = resolve_target(root_url)
-    candidate_url = normalize_url(candidate)
-    parts = urlsplit(candidate_url)
-    host = (parts.hostname or "").lower()
-    if host != root.host.lower():
-        raise TargetRejected("重定向或子目标超出授权主机范围：{}".format(host))
-    resolve_target(candidate_url)
-    return candidate_url

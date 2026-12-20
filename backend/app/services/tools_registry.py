@@ -222,10 +222,6 @@ def _wordlist(args: Dict[str, Any]) -> str:
     return path
 
 
-def _wants_exploit(args: Dict[str, Any]) -> bool:
-    return bool(args.get("confirm_authorised"))
-
-
 TOOLS: List[ToolSpec] = [
     # ---------------------------------------------------------------- reconnaissance
     ToolSpec(

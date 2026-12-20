@@ -4,7 +4,7 @@ import re
 import socket
 import ssl
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -377,8 +377,3 @@ def _redact_cookie(raw: str) -> str:
         name, rest = text.split("=", 1)
         return "{}={}".format(name.strip(), "***")
     return text[:80]
-
-
-def fetch_and_audit(url: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    snapshot = fetch_snapshot(url)
-    return snapshot, audit_snapshot(snapshot)

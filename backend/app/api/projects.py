@@ -7,9 +7,10 @@ import threading
 from pathlib import Path
 from typing import List, Optional
 
+from datetime import datetime
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -52,14 +53,37 @@ def _counts(session: Session, project_ids: List[str]) -> dict:
 
 @router.get("/projects", response_model=List[ProjectOut])
 def list_projects(
-    session: Session = Depends(get_db), user: User = Depends(current_user)
+    response: Response,
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    cursor: Optional[str] = Query(default=None),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
 ) -> List[ProjectOut]:
-    rows = (
-        session.query(Project)
-        .filter(Project.owner_id == user.id)
-        .order_by(Project.created_at.desc())
-        .all()
-    )
+    query = session.query(Project).filter(Project.owner_id == user.id)
+    if cursor:
+        try:
+            raw_time, cursor_id = cursor.split("|", 1)
+            cursor_time = datetime.fromisoformat(raw_time)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="无效的分页游标") from None
+        query = query.filter(
+            or_(
+                Project.created_at < cursor_time,
+                and_(Project.created_at == cursor_time, Project.id < cursor_id),
+            )
+        )
+    query = query.order_by(Project.created_at.desc(), Project.id.desc())
+    if limit is not None:
+        rows = query.limit(limit + 1).all()
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        if has_more and rows and response is not None:
+            last = rows[-1]
+            response.headers["X-Next-Cursor"] = "{}|{}".format(
+                last.created_at.isoformat(), last.id
+            )
+    else:
+        rows = query.all()
     counts = _counts(session, [row.id for row in rows])
     result = []
     for row in rows:

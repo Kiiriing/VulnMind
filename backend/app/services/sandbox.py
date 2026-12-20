@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -40,26 +40,36 @@ class Sandbox:
     def __init__(self) -> None:
         self.mode = settings.sandbox_mode
         self._docker_checked: Optional[bool] = None
+        self._docker_checked_at = 0.0
         self._image_ready: Optional[bool] = None
         self._image_checked_at = 0.0
 
     # ------------------------------------------------------------------ probing
     def docker_available(self) -> bool:
-        if self._docker_checked is not None:
+        # 隧道/远程 daemon 可能中途恢复，探测结果只做短时缓存；
+        # 否则首次失败会被永久记住，应用会一直降级到本地模式直到重启。
+        now = time.monotonic()
+        if self._docker_checked is not None and now - self._docker_checked_at < 10.0:
             return self._docker_checked
         if shutil.which("docker") is None:
             self._docker_checked = False
+            self._docker_checked_at = now
             return False
         try:
             proc = subprocess.run(
                 ["docker", "info", "--format", "{{.ServerVersion}}"],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=20,
             )
             self._docker_checked = proc.returncode == 0
+            self._docker_checked_at = now
+        except subprocess.TimeoutExpired:
+            # 隧道首次握手可能超过探测超时，这类超时不缓存，下次调用立即重试
+            return False
         except Exception:
             self._docker_checked = False
+            self._docker_checked_at = now
         return self._docker_checked
 
     def image_available(self) -> bool:
@@ -125,12 +135,7 @@ class Sandbox:
 
         if mode == "docker":
             container = "vhx-{}-{}".format((scan_key or "adhoc")[:12], uuid.uuid4().hex[:8])
-            cmd: List[str] = [
-                "docker",
-                "run",
-                "--rm",
-                "--name",
-                container,
+            limits: List[str] = [
                 "--network",
                 settings.sandbox_network,
                 "--cap-drop",
@@ -147,8 +152,19 @@ class Sandbox:
                 "/tmp:rw,size=256m",
             ]
             if workdir is not None:
-                cmd += ["-v", "{}:/work:ro".format(Path(workdir).resolve().as_posix()), "-w", "/work"]
-            cmd += [settings.sandbox_image, binary] + args
+                # Windows 下的源码路径无法挂载到远端 Linux daemon（bind mount 路径无效），
+                # 改为先建容器，再把源码复制进容器。
+                if os.name == "nt":
+                    return self._exec_with_source(
+                        tool, binary, args, Path(workdir), timeout, started, container, limits
+                    )
+                limits += ["-v", "{}:/work:ro".format(Path(workdir).resolve().as_posix()), "-w", "/work"]
+            cmd: List[str] = (
+                ["docker", "run", "--rm", "--name", container]
+                + limits
+                + [settings.sandbox_image, binary]
+                + args
+            )
             return self._exec(tool, cmd, timeout, started, "docker", container)
 
         binary_path = shutil.which(binary)
@@ -165,6 +181,125 @@ class Sandbox:
                 ).format(binary),
             )
         return self._exec(tool, [binary_path] + args, timeout, started, "local", "")
+
+    def _exec_with_source(
+        self,
+        tool: str,
+        binary: str,
+        args: List[str],
+        workdir: Path,
+        timeout: int,
+        started: float,
+        container: str,
+        limits: List[str],
+    ) -> RunResult:
+        """远端 Docker 执行源码类工具：建容器 → 复制源码 → 启动 → 清理。"""
+        cmd: List[str] = (
+            ["docker", "create", "--name", container]
+            + limits
+            + ["--workdir", "/work", settings.sandbox_image, binary]
+            + args
+        )
+        try:
+            created = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=60, errors="replace"
+            )
+            if created.returncode != 0:
+                return RunResult(
+                    tool=tool,
+                    command=cmd,
+                    available=True,
+                    exit_code=created.returncode,
+                    stderr=_trim(created.stderr or ""),
+                    sandbox="docker",
+                    note="无法创建沙箱容器",
+                )
+            copied = subprocess.run(
+                [
+                    "docker",
+                    "cp",
+                    "{}/.".format(workdir.resolve().as_posix().rstrip("/")),
+                    "{}:/work".format(container),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                errors="replace",
+            )
+            if copied.returncode != 0:
+                return RunResult(
+                    tool=tool,
+                    command=cmd,
+                    available=True,
+                    exit_code=copied.returncode,
+                    stderr=_trim(copied.stderr or ""),
+                    sandbox="docker",
+                    note="复制源码到沙箱失败",
+                )
+            proc = subprocess.run(
+                ["docker", "start", "-a", container],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                errors="replace",
+            )
+            # docker start -a 只返回 CLI 自身状态，容器退出码需要单独读取
+            exit_code = proc.returncode
+            try:
+                inspected = subprocess.run(
+                    ["docker", "inspect", "--format", "{{.State.ExitCode}}", container],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if inspected.returncode == 0 and inspected.stdout.strip().lstrip("-").isdigit():
+                    exit_code = int(inspected.stdout.strip())
+            except Exception:
+                pass
+            return RunResult(
+                tool=tool,
+                command=cmd,
+                available=True,
+                exit_code=exit_code,
+                stdout=_trim(proc.stdout or ""),
+                stderr=_trim(proc.stderr or ""),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                sandbox="docker",
+            )
+        except subprocess.TimeoutExpired:
+            return RunResult(
+                tool=tool,
+                command=cmd,
+                available=True,
+                exit_code=None,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                sandbox="docker",
+                timed_out=True,
+                note="工具执行超过 {} 秒，已终止".format(timeout),
+            )
+        except FileNotFoundError:
+            return RunResult(
+                tool=tool,
+                command=cmd,
+                available=False,
+                sandbox="docker",
+                note="无法启动 {}".format(cmd[0]),
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            return RunResult(
+                tool=tool,
+                command=cmd,
+                available=False,
+                sandbox="docker",
+                note="工具执行失败：{}".format(exc),
+            )
+        finally:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", container], capture_output=True, timeout=60
+                )
+            except Exception:
+                pass
 
     def _exec(
         self,
