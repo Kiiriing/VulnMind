@@ -154,7 +154,7 @@ npm run dev          # http://localhost:5173，/api 代理到 8000
 | `VULNHUNTER_MAX_STEPS` | `30` | 单次任务最大 Agent 步骤（创建任务可再调小） |
 | `VULNHUNTER_MAX_SCAN_SECONDS` | `900` | 单次任务时间上限 |
 | `VULNHUNTER_TOOL_TIMEOUT` | `240` | 单个工具超时秒数 |
-| `VULNHUNTER_MAX_UPLOAD_MB` | `100` | 上传 ZIP 上限 |
+| `VULNHUNTER_MAX_UPLOAD_MB` | `50` | 上传 ZIP 上限 |
 
 ## 9. 测试
 
@@ -197,8 +197,8 @@ backend/
   tests/           # 离线端到端用例
 frontend/
   src/
-    pages/         # 工作台、审查任务、源码库、补丁、验证、设置、登录
-    components/    # 三栏布局、问题面板、补丁差异、CodeMirror 只读视图
+    pages/         # 工作台、Agent、审查任务、源码库、补丁、验证、个人页、设置
+    components/    # 三栏布局、问题面板、补丁差异、CodeMirror 只读视图、登录组件
 sandbox/
   Dockerfile       # Kali 工具链 + 字典
 docker-compose.yml

@@ -1,7 +1,6 @@
 name: vulnhunter
 
 x-backend-env: &backend-env
-  VULNHUNTER_ENV: production
   VULNHUNTER_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-vulnhunter}:${POSTGRES_PASSWORD:-vulnhunter}@postgres:5432/${POSTGRES_DB:-vulnhunter}
   VULNHUNTER_SECRET_KEY: ${VULNHUNTER_SECRET_KEY:-please-change-this-secret}
   VULNHUNTER_DATA_DIR: /data
@@ -56,6 +55,9 @@ services:
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
     environment:
       <<: *backend-env
+      VULNHUNTER_PG_POOL_SIZE: "15"
+      VULNHUNTER_PG_MAX_OVERFLOW: "0"
+      VULNHUNTER_PG_POOL_PREWARM: "1"
     depends_on:
       migrate:
         condition: service_completed_successfully

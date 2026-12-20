@@ -5,8 +5,6 @@ title VulnHunter AI 一键启动
 cd /d "%~dp0"
 
 set "ROOT=%~dp0"
-set "SSH_TARGET=root@103.236.87.220"
-set "SSH_PORT=31685"
 set "DOCKER_HOST=tcp://127.0.0.1:2375"
 set "VULNHUNTER_SANDBOX_MODE=docker"
 set "VULNHUNTER_SANDBOX_NETWORK=bridge"
@@ -41,8 +39,8 @@ if not exist "%ROOT%backend\.venv\Scripts\python.exe" (
 )
 
 rem ---------- 1. SSH 隧道 ----------
-echo [1/4] 启动 SSH 隧道，请在弹出的窗口输入服务器密码...
-start "VH-TUNNEL" cmd /k ssh -N -L 2375:127.0.0.1:2375 %SSH_TARGET% -p %SSH_PORT%
+echo [1/4] 启动 SSH 隧道（已配置公钥免密，断线自动重连）...
+start "VH-TUNNEL" /D "%ROOT%" cmd /k "%~dp0tunnel.bat"
 
 echo        等待隧道 127.0.0.1:2375 就绪...
 set /a TRIES=0
