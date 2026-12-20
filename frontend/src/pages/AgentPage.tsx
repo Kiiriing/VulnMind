@@ -1,262 +1,94 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { ChangeEvent, CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../api/client";
+import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import gsap from "gsap";
+import { useGSAP } from "@gsap/react";
+import { api, ApiError } from "../api/client";
 import type { ScanDetail } from "../api/types";
-import { useToast } from "../lib/context";
-import { shortId } from "../lib/format";
-import { useResizableWidth } from "../lib/useResizableWidth";
+import { useAuth, useHealth, useToast } from "../lib/context";
+import { prefersReducedMotion, useAccount } from "../lib/account";
+import { translate } from "../lib/i18n";
+import { useLayoutContext } from "../lib/layoutContext";
+import { PointsInsufficientDialog } from "../components/PointsInsufficientDialog";
+import { VhLogo } from "../components/VhLogo";
+import { AgentHeader } from "../components/agent/AgentHeader";
+import { AgentComposer } from "../components/agent/AgentComposer";
+import { AgentThread } from "../components/agent/AgentThread";
+import { TerminalDrawer } from "../components/agent/TerminalDrawer";
+import { createUiBag } from "../lib/agent/ui";
+import {
+  buildTurns,
+  visibleMessages,
+  type AgentProfile,
+} from "../lib/agent/model";
+import {
+  AGENT_SESSIONS_EVENT,
+  DEFAULT_WEB_CATS,
+  DEFAULT_WEB_STEPS,
+  MAX_SNAPSHOT_MESSAGES,
+  clearAgentSnapshot,
+  commitAgentStore,
+  isBlankSession,
+  messagesActivitySignature,
+  prepareAgentOwner,
+  pruneSessions,
+  readAgentSnapshot,
+  readAgentStore,
+  sessionTitle,
+  uid,
+  writeAgentSnapshot,
+  type AgentMode,
+  type AgentSession,
+  type AgentSnapshot,
+  type AgentStore,
+  type Attachment,
+  type Message,
+  type PendingAuth,
+} from "../lib/agent/session";
 
-type Message = {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  kind?: "auth" | "error" | "done";
-  scanId?: string;
-  findingCount?: number;
-  summary?: string;
-  targetUrl?: string;
-  objective?: string;
-};
-
-type PendingAuth = {
-  msgId: string;
-  url: string;
-  objective: string;
-  sourceId?: string;
-  sourceName?: string;
-};
-
-type Attachment = {
-  id: string;
-  filename: string;
-  file_count: number;
-};
-
-type AgentSnapshot = {
-  messages: Message[];
-  activeScanId: string | null;
-  attachment: Attachment | null;
-  profileKey: string;
-  cats: string[];
-  maxSteps: number;
-  input: string;
-  pendingAuth: PendingAuth | null;
-  authChecked: boolean;
-};
-
-const AGENT_STORAGE_KEY = "vh.agentSession.v1";
-const AGENT_STORE_KEY = "vh.agentSessions.v1";
-const MAX_SNAPSHOT_MESSAGES = 100;
-const MAX_SESSIONS = 10;
-
-type AgentSession = {
-  id: string;
-  title: string;
-  updatedAt: number;
-  snapshot: AgentSnapshot;
-};
-
-type AgentStore = {
-  currentId: string;
-  sessions: AgentSession[];
-};
-
-function readAgentStore(): AgentStore | null {
-  try {
-    const raw = window.sessionStorage.getItem(AGENT_STORE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AgentStore | null;
-    if (!parsed || !Array.isArray(parsed.sessions)) return null;
-    const sessions = parsed.sessions.filter(
-      (item) =>
-        item &&
-        typeof item.id === "string" &&
-        item.snapshot &&
-        Array.isArray(item.snapshot.messages) &&
-        item.snapshot.messages.length,
-    );
-    if (!sessions.length) return null;
-    const currentId = sessions.some((item) => item.id === parsed.currentId)
-      ? parsed.currentId
-      : sessions[0].id;
-    return { currentId, sessions };
-  } catch {
-    return null;
-  }
-}
-
-function writeAgentStore(store: AgentStore) {
-  try {
-    window.sessionStorage.setItem(AGENT_STORE_KEY, JSON.stringify(store));
-  } catch {
-    // 超出配额时只保留最近的几条会话，避免整个历史丢失。
-    try {
-      window.sessionStorage.setItem(
-        AGENT_STORE_KEY,
-        JSON.stringify({ ...store, sessions: store.sessions.slice(0, 4) }),
-      );
-    } catch {
-      // 仍然失败则忽略，页面功能不受影响。
-    }
-  }
-}
-
-function sessionTitle(messages: Message[]): string {
-  const first = messages.find((item) => item.role === "user");
-  const text = first?.text.replace(/\s+/g, " ").trim() ?? "";
-  if (text) return text.length > 24 ? `${text.slice(0, 24)}…` : text;
-  if (messages.some((item) => item.scanId)) return "审查任务对话";
-  return "新对话";
-}
-
-function sessionTime(timestamp: number): string {
-  const date = new Date(timestamp);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function isBlankSession(item: AgentSession): boolean {
-  return (
-    item.snapshot.messages.length <= 1 && !item.snapshot.activeScanId && !item.snapshot.pendingAuth
-  );
-}
-
-const WELCOME_TEXT =
-  "我是 VulnHunter AI。发送目标网址或上传源码 ZIP，我会在隔离的 Kali 沙箱里自主选择工具、逐条执行，并把每一步命令与输出同步到右侧终端。开始前需要你确认对目标拥有测试授权。";
-
-type Profile = {
-  key: string;
-  name: string;
-  tag?: string;
-  vendor: string;
-  desc: string;
-  cats: string[];
-  steps: number;
-};
-
-type AgentMode = "web" | "source";
-
-const SUGGESTIONS = [
-  "检查 example.com 是否存在注入与敏感文件暴露",
-  "评估 example.com 的登录接口风险",
-  "扫描 example.com 的响应头与配置问题",
-];
-
-const TERMINAL_PROMPT = "agent@sandbox:~$";
-const MAX_UPLOAD_MB = 100;
+const MAX_UPLOAD_MB = 50;
 const MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
 const REPO_PATTERN =
   /https?:\/\/(?:www\.)?(?:github\.com|gitlab\.com|gitee\.com|bitbucket\.org)\/[\w.-]+\/[\w.-]+/i;
-
-const STEP_OPTIONS = [6, 12, 20, 30];
-
 const WEB_CATS = ["recon", "web", "exploit", "builtin"];
 const SOURCE_CATS = ["source", "builtin"];
 
-const CATEGORY_LABEL: Record<string, string> = {
-  recon: "侦察",
-  web: "Web 扫描",
-  exploit: "利用验证",
-  source: "源码分析",
-  builtin: "内置检查",
-};
-
-const PROFILES: Record<AgentMode, Profile[]> = {
-  web: [
-    {
-      key: "auto",
-      name: "自动分析",
-      tag: "推荐",
-      vendor: "自适应选择",
-      desc: "先侦察目标，再按指纹挑选 Web 工具，覆盖注入、配置与暴露面等常见问题。",
-      cats: ["recon", "web", "builtin"],
-      steps: 12,
-    },
-    {
-      key: "fast",
-      name: "快速侦察",
-      vendor: "低噪音",
-      desc: "只做 DNS、子域、端口与指纹识别，不触发主动攻击，耗时最短。",
-      cats: ["recon", "builtin"],
-      steps: 6,
-    },
-    {
-      key: "deep",
-      name: "Web 深挖",
-      tag: "20 轮",
-      vendor: "模板 + 爬虫",
-      desc: "在侦察基础上启用 Nikto、Nuclei、ZAP 等模板扫描，覆盖更完整的 Web 漏洞面。",
-      cats: ["recon", "web", "builtin"],
-      steps: 20,
-    },
-    {
-      key: "exploit",
-      name: "漏洞利用",
-      tag: "高噪音",
-      vendor: "主动验证",
-      desc: "额外启用 SQL 注入、XSS、命令注入与凭据强度测试，流量更激进，需明确授权。",
-      cats: ["recon", "web", "exploit", "builtin"],
-      steps: 16,
-    },
-  ],
-  source: [
-    {
-      key: "auto",
-      name: "自动审计",
-      tag: "推荐",
-      vendor: "语义 + 规则",
-      desc: "结合内置代码检索与 Semgrep 等静态工具，按风险优先级定位可疑代码。",
-      cats: ["source", "builtin"],
-      steps: 12,
-    },
-    {
-      key: "quick",
-      name: "快速扫描",
-      vendor: "规则优先",
-      desc: "只跑源码静态规则与依赖、密钥扫描，适合先摸底再深入。",
-      cats: ["source"],
-      steps: 6,
-    },
-    {
-      key: "deep",
-      name: "深度审计",
-      tag: "20 轮",
-      vendor: "全量工具",
-      desc: "静态分析、代码检索、依赖与密钥扫描全开，轮数更多，覆盖更深。",
-      cats: ["source", "builtin"],
-      steps: 20,
-    },
-  ],
-};
-
-function readAgentSnapshot(): AgentSnapshot | null {
-  try {
-    const raw = window.sessionStorage.getItem(AGENT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<AgentSnapshot> | null;
-    if (!parsed || !Array.isArray(parsed.messages) || !parsed.messages.length) return null;
-    return {
-      messages: parsed.messages,
-      activeScanId: typeof parsed.activeScanId === "string" ? parsed.activeScanId : null,
-      attachment: parsed.attachment ?? null,
-      profileKey: typeof parsed.profileKey === "string" ? parsed.profileKey : "auto",
-      cats: Array.isArray(parsed.cats)
-        ? parsed.cats.filter((item) => typeof item === "string")
-        : PROFILES.web[0].cats,
-      maxSteps: typeof parsed.maxSteps === "number" ? parsed.maxSteps : PROFILES.web[0].steps,
-      input: typeof parsed.input === "string" ? parsed.input : "",
-      pendingAuth: parsed.pendingAuth ?? null,
-      authChecked: Boolean(parsed.authChecked),
-    };
-  } catch {
-    return null;
-  }
+function categoryLabel(cat: string): string {
+  const key = `agent.category.${cat}`;
+  const label = translate(key);
+  return label === key ? cat : label;
 }
 
-function uid() {
-  return Math.random().toString(36).slice(2, 10);
+function buildProfiles(): Record<AgentMode, AgentProfile[]> {
+  const item = (
+    mode: AgentMode,
+    key: string,
+    cats: string[],
+    steps: number,
+    hasTag = true,
+  ): AgentProfile => ({
+    key,
+    name: translate(`agent.profile.${mode}.${key}.name`),
+    tag: hasTag ? translate(`agent.profile.${mode}.${key}.tag`) : undefined,
+    vendor: translate(`agent.profile.${mode}.${key}.vendor`),
+    desc: translate(`agent.profile.${mode}.${key}.desc`),
+    cats,
+    steps,
+  });
+  return {
+    web: [
+      item("web", "auto", ["recon", "web", "builtin"], 12),
+      item("web", "fast", ["recon", "builtin"], 6, false),
+      item("web", "deep", ["recon", "web", "builtin"], 20),
+      item("web", "exploit", ["recon", "web", "exploit", "builtin"], 16),
+    ],
+    source: [
+      item("source", "auto", ["source", "builtin"], 12),
+      item("source", "quick", ["source"], 6, false),
+      item("source", "deep", ["source", "builtin"], 20),
+    ],
+  };
 }
 
 function extractTarget(text: string): string | null {
@@ -277,53 +109,183 @@ function sameCats(left: string[], right: string[]) {
   return left.length === right.length && left.every((item) => right.includes(item));
 }
 
+function isBlankSnapshot(snapshot: AgentSnapshot): boolean {
+  return isBlankSession({ id: "live", title: "", updatedAt: 0, snapshot });
+}
+
 export default function AgentPage() {
   const toast = useToast();
   const queryClient = useQueryClient();
-  // 切换模块会卸载本组件，用 sessionStorage 快照恢复会话，避免挖掘进度被重置。
-  const [initialStore] = useState<AgentStore | null>(readAgentStore);
-  const [initialSnapshot] = useState<AgentSnapshot | null>(() => {
-    const live = readAgentSnapshot();
-    const record = initialStore?.sessions.find((item) => item.id === initialStore.currentId);
-    // 历史快照不含输入草稿，切换模块时用当前会话快照补齐。
-    if (record) return { ...record.snapshot, input: live?.input ?? "" };
-    return live;
-  });
-  const [sessionId, setSessionId] = useState(() => initialStore?.currentId ?? uid());
-  const [history, setHistory] = useState<AgentSession[]>(initialStore?.sessions ?? []);
-  const historyRef = useRef<AgentSession[]>(initialStore?.sessions ?? []);
-  const historyMenuRef = useRef<HTMLDivElement | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<Message[]>(() =>
-    initialSnapshot && initialSnapshot.messages.length
-      ? initialSnapshot.messages
-      : [{ id: uid(), role: "assistant", text: WELCOME_TEXT }],
-  );
-  const [input, setInput] = useState(initialSnapshot?.input ?? "");
-  const [authChecked, setAuthChecked] = useState(initialSnapshot?.authChecked ?? false);
-  const [pendingAuth, setPendingAuth] = useState<PendingAuth | null>(initialSnapshot?.pendingAuth ?? null);
-  const [attachment, setAttachment] = useState<Attachment | null>(initialSnapshot?.attachment ?? null);
+  const { t, language, overview, prefs } = useAccount();
+  const [pointsOpen, setPointsOpen] = useState(false);
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const guest = !user;
+  const { health } = useHealth();
+  const sandbox = health?.sandbox;
+  const sandboxReady = sandbox?.mode === "docker";
+  const { setMobileTitle, setAgentBusy } = useLayoutContext();
+  const outletContext = useOutletContext<{ fromWelcome?: boolean } | null>();
+  const fromWelcome = Boolean(outletContext?.fromWelcome);
+  const fromWelcomeRef = useRef(fromWelcome);
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const flipFromRef = useRef<DOMRect | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const uiBagRef = useRef(createUiBag());
+  const reduceMotion = prefersReducedMotion(prefs);
 
-  const [strategyOpen, setStrategyOpen] = useState(false);
-  const [profileKey, setProfileKey] = useState(initialSnapshot?.profileKey ?? "auto");
-  const [cats, setCats] = useState<string[]>(initialSnapshot?.cats ?? PROFILES.web[0].cats);
-  const [maxSteps, setMaxSteps] = useState(initialSnapshot?.maxSteps ?? PROFILES.web[0].steps);
+  // 从“新建审查”进入时忽略旧会话快照，直接开启一条新的挖掘会话。
+  const [freshRequested] = useState(
+    () => new URLSearchParams(window.location.search).get("new") === "1",
+  );
+  // 切换模块会卸载本组件，用 sessionStorage 快照恢复会话，避免挖掘进度被重置；访客不读取他人快照。
+  const [initialStore] = useState<AgentStore | null>(() => {
+    if (!user) return null;
+    prepareAgentOwner(user.id);
+    return readAgentStore();
+  });
+  const requestedSessionRef = useRef<string | null>(
+    new URLSearchParams(window.location.search).get("session"),
+  );
+  const initialRecord = initialStore
+    ? requestedSessionRef.current
+      ? initialStore.sessions.find((item) => item.id === requestedSessionRef.current)
+      : initialStore.currentId
+        ? initialStore.sessions.find((item) => item.id === initialStore.currentId)
+        : undefined
+    : undefined;
+  const [initialSession] = useState<{ id: string; snapshot: AgentSnapshot | null }>(() => {
+    if (!user || freshRequested) return { id: uid(), snapshot: null };
+    const live = readAgentSnapshot();
+    // 历史快照不含输入草稿，仅在实时快照确认属于同一会话时补齐。
+    if (initialRecord) {
+      const liveMatches = Boolean(
+        live &&
+          (live.sessionId === initialRecord.id ||
+            (!live.sessionId &&
+              !requestedSessionRef.current &&
+              initialRecord.id === initialStore?.currentId)),
+      );
+      return {
+        id: initialRecord.id,
+        snapshot: { ...initialRecord.snapshot, input: liveMatches ? (live?.input ?? "") : "" },
+      };
+    }
+    // 无有效历史记录时，只有能确认为空白新会话才恢复未发送草稿。
+    if (
+      live?.sessionId &&
+      !requestedSessionRef.current &&
+      (!initialStore || initialStore.currentId === "") &&
+      isBlankSnapshot(live)
+    ) {
+      return { id: live.sessionId, snapshot: live };
+    }
+    return { id: uid(), snapshot: null };
+  });
+  const [sessionId, setSessionId] = useState(initialSession.id);
+  const lastActivitySigRef = useRef(
+    messagesActivitySignature(initialSession.snapshot?.messages ?? []),
+  );
+  const saveWarnedRef = useRef(false);
+  const [currentCustomTitle, setCurrentCustomTitle] = useState<string | null>(
+    initialRecord?.customTitle ?? null,
+  );
+  const sessionStateRef = useRef<{ sessionId: string; nonBlank: boolean }>({
+    sessionId: initialSession.id,
+    nonBlank: false,
+  });
+  const [messages, setMessages] = useState<Message[]>(initialSession.snapshot?.messages ?? []);
+  const [input, setInput] = useState(initialSession.snapshot?.input ?? "");
+  const [authChecked, setAuthChecked] = useState(initialSession.snapshot?.authChecked ?? false);
+  const [pendingAuth, setPendingAuth] = useState<PendingAuth | null>(
+    initialSession.snapshot?.pendingAuth ?? null,
+  );
+  const [attachment, setAttachment] = useState<Attachment | null>(
+    initialSession.snapshot?.attachment ?? null,
+  );
+  const [openPanel, setOpenPanel] = useState<string | null>(null);
+  const [terminalScanId, setTerminalScanId] = useState<string | null>(null);
+  const [draftBackup, setDraftBackup] = useState<{ text: string; attachment: Attachment | null } | null>(null);
+  const [stopRequestedFor, setStopRequestedFor] = useState<string | null>(null);
+  const [focusChange, setFocusChange] = useState<{ turnId: string | null; signal: number }>({
+    turnId: null,
+    signal: 0,
+  });
+
+  const [profileKey, setProfileKey] = useState(initialSession.snapshot?.profileKey ?? "auto");
+  const [cats, setCats] = useState<string[]>(initialSession.snapshot?.cats ?? DEFAULT_WEB_CATS);
+  const [maxSteps, setMaxSteps] = useState(initialSession.snapshot?.maxSteps ?? DEFAULT_WEB_STEPS);
 
   const [activeScanId, setActiveScanId] = useState<string | null>(() => {
+    if (!user || freshRequested) return null;
     const target = new URLSearchParams(window.location.search).get("scan");
     if (target && /^[0-9a-f]{16,32}$/i.test(target)) return target;
-    return initialSnapshot?.activeScanId ?? null;
+    return initialSession.snapshot?.activeScanId ?? null;
   });
   const [searchParams, setParams] = useSearchParams();
 
   useEffect(() => {
+    if (!user) return;
     const target = searchParams.get("scan");
     if (target && /^[0-9a-f]{16,32}$/i.test(target)) setActiveScanId(target);
-  }, [searchParams]);
+  }, [searchParams, user]);
+
+  // 侧边栏「最近对话」通过 ?session= 指定目标会话；失效参数清理后保留当前状态。
+  useEffect(() => {
+    if (!user) return;
+    const requested = searchParams.get("session");
+    if (!requested) return;
+    if (requested !== sessionId) {
+      const record = readAgentStore()?.sessions.find((item) => item.id === requested);
+      if (record) {
+        applySession(record);
+        return;
+      }
+      toast.push(t("nav.recent.missing"), "error");
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("session");
+    setParams(next, { replace: true });
+    // applySession 已在上方使用最新状态完成切换
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, user]);
+
+  // 监听侧栏改名与删除：同步标题，当前会话被删除时进入空白新会话。
+  useEffect(() => {
+    if (!user) return;
+    const onStoreChange = () => {
+      const store = readAgentStore();
+      const state = sessionStateRef.current;
+      const record = store?.sessions.find((item) => item.id === state.sessionId);
+      if (state.nonBlank && !record) {
+        clearAgentSnapshot();
+        startBlankSession();
+        return;
+      }
+      if (record) setCurrentCustomTitle(record.customTitle ?? null);
+    };
+    window.addEventListener(AGENT_SESSIONS_EVENT, onStoreChange);
+    return () => window.removeEventListener(AGENT_SESSIONS_EVENT, onStoreChange);
+    // startBlankSession 在组件内以最新状态执行切换
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user]);
+
+  // 一次性创建会话参数用完即清理，避免刷新后再次强制开启新会话。
+  useEffect(() => {
+    if (!freshRequested) return;
+    const next = new URLSearchParams(window.location.search);
+    next.delete("new");
+    setParams(next, { replace: true });
+    // 仅在首次挂载时执行
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 快照恢复了任务但 URL 缺少 scan 参数时补回去，刷新后仍能定位任务。
   useEffect(() => {
+    // 访客不自动改写地址栏；从欢迎页原地切入时也保持地址栏逐字不变。
+    if (guest || fromWelcomeRef.current) return;
     if (!activeScanId) return;
     if (new URLSearchParams(window.location.search).get("scan") === activeScanId) return;
     const next = new URLSearchParams(window.location.search);
@@ -333,7 +295,14 @@ export default function AgentPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 从欢迎页切入后把焦点交给工作台容器，避免手机自动唤起输入法。
   useEffect(() => {
+    if (!fromWelcome) return;
+    pageRef.current?.focus({ preventScroll: true });
+  }, [fromWelcome]);
+
+  useEffect(() => {
+    if (guest) return;
     const snapshot: AgentSnapshot = {
       messages: messages.slice(-MAX_SNAPSHOT_MESSAGES),
       activeScanId,
@@ -345,87 +314,106 @@ export default function AgentPage() {
       pendingAuth,
       authChecked,
     };
-    try {
-      window.sessionStorage.setItem(AGENT_STORAGE_KEY, JSON.stringify(snapshot));
-    } catch {
-      // 隐私模式或配额不足时忽略，不影响页面功能。
-    }
-  }, [messages, activeScanId, attachment, profileKey, cats, maxSteps, input, pendingAuth, authChecked]);
+    writeAgentSnapshot(snapshot, sessionId);
+  }, [guest, sessionId, messages, activeScanId, attachment, profileKey, cats, maxSteps, input, pendingAuth, authChecked]);
 
-  // 把当前会话写入历史，切换「新会话」后仍可回到之前的对话。
+  // 记录列表用于确认旧会话的关联任务是否仍在进行，避免容量整理误删进行中的对话。
+  // 空历史首次进入时不请求，等出现会话或首条消息后再补读，减少首屏 GET。
+  const [hasStoredSessions] = useState(() =>
+    (readAgentStore()?.sessions ?? []).some((item) => !isBlankSession(item)),
+  );
+  const sessionScans = useQuery({
+    queryKey: ["scans", "session-status", user?.id ?? ""],
+    queryFn: () => api.scans.list({ limit: 200 }),
+    enabled:
+      Boolean(user) &&
+      (hasStoredSessions || messages.length > 0 || Boolean(activeScanId)),
+    staleTime: 30_000,
+  });
+
+  // 把当前会话合并进最近对话：保留自定义名称与置顶，只有新消息才推进活动时间。
   useEffect(() => {
+    if (!user) return;
+    const snapshot: AgentSnapshot = {
+      messages: messages.slice(-MAX_SNAPSHOT_MESSAGES),
+      activeScanId,
+      attachment,
+      profileKey,
+      cats,
+      maxSteps,
+      input: "",
+      pendingAuth,
+      authChecked,
+    };
+    const signature = messagesActivitySignature(snapshot.messages);
+    const store = readAgentStore();
+    const existing = store?.sessions.find((item) => item.id === sessionId);
     const record: AgentSession = {
       id: sessionId,
-      title: sessionTitle(messages),
-      updatedAt: Date.now(),
-      snapshot: {
-        messages: messages.slice(-MAX_SNAPSHOT_MESSAGES),
-        activeScanId,
-        attachment,
-        profileKey,
-        cats,
-        maxSteps,
-        input: "",
-        pendingAuth,
-        authChecked,
-      },
+      title: existing?.title || sessionTitle(messages),
+      customTitle: existing?.customTitle ?? null,
+      pinnedAt: existing?.pinnedAt ?? null,
+      updatedAt:
+        signature !== lastActivitySigRef.current || !existing ? Date.now() : existing.updatedAt,
+      snapshot,
     };
-    const sessions = [
-      record,
-      ...historyRef.current.filter((item) => item.id !== sessionId),
-    ].slice(0, MAX_SESSIONS);
-    historyRef.current = sessions;
-    setHistory(sessions);
-    writeAgentStore({ currentId: sessionId, sessions });
-  }, [messages, activeScanId, attachment, profileKey, cats, maxSteps, pendingAuth, authChecked, sessionId]);
-
-  useEffect(() => {
-    if (!historyOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!historyMenuRef.current?.contains(event.target as Node)) setHistoryOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setHistoryOpen(false);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [historyOpen]);
-
-  useEffect(() => {
-    if (!historyOpen) setConfirmDeleteId(null);
-  }, [historyOpen]);
-
-  const chatRef = useRef<HTMLDivElement | null>(null);
-  const terminalRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const announced = useRef<Set<string>>(new Set());
-  const split = useResizableWidth({
-    initial: Math.round(window.innerWidth * 0.5),
-    min: 380,
-    max: Math.round(window.innerWidth * 0.66),
-    storageKey: "vh.agentSplit",
-  });
-  const splitY = useResizableWidth({
-    axis: "y",
-    initial: Math.round(window.innerHeight * 0.52),
-    min: 220,
-    max: Math.round(window.innerHeight * 0.82),
-    storageKey: "vh.agentSplitY",
-  });
-  const narrow = () => window.matchMedia("(max-width: 1080px)").matches;
+    if (isBlankSession(record)) {
+      // 空白新会话不进入列表，并清空当前历史指针，避免高亮旧记录。
+      if (store && store.currentId !== "") {
+        const saved = commitAgentStore({ ...store, currentId: "" });
+        if (!saved && !saveWarnedRef.current) {
+          saveWarnedRef.current = true;
+          toast.push(t("nav.recent.autosave_failed"), "error");
+        }
+      }
+      return;
+    }
+    const others = (store?.sessions ?? []).filter((item) => item.id !== sessionId);
+    const isNew = !existing;
+    let sessions = [record, ...others];
+    if (isNew) {
+      const catalog = sessionScans.data;
+      const statusById = new Map<string, string>();
+      for (const item of catalog ?? []) statusById.set(item.id, item.status);
+      const protectIds: string[] = [];
+      for (const item of others) {
+        const scanId = item.snapshot.activeScanId;
+        if (!scanId || item.snapshot.pendingAuth) continue;
+        if (!catalog) {
+          // 状态尚未恢复时暂缓淘汰，等目录加载后再允许参与整理。
+          protectIds.push(item.id);
+          continue;
+        }
+        const status = statusById.get(scanId);
+        if (status === "running" || status === "queued") protectIds.push(item.id);
+      }
+      sessions = pruneSessions(sessions, { currentId: sessionId, protectIds });
+    }
+    const saved = commitAgentStore({
+      currentId: sessionId,
+      sessions,
+      revision: store?.revision ?? 0,
+    });
+    lastActivitySigRef.current = signature;
+    if (saved) {
+      saveWarnedRef.current = false;
+    } else if (!saveWarnedRef.current) {
+      saveWarnedRef.current = true;
+      toast.push(t("nav.recent.autosave_failed"), "error");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, messages, activeScanId, attachment, profileKey, cats, maxSteps, pendingAuth, authChecked, sessionId, sessionScans.data]);
 
   const mode: AgentMode = attachment ? "source" : "web";
-  const profiles = PROFILES[mode];
+  // 语言切换时重建预设名称与描述。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const profiles = useMemo(() => buildProfiles()[mode], [mode, language]);
   const modeCats = mode === "source" ? SOURCE_CATS : WEB_CATS;
 
   const detail = useQuery({
-    queryKey: ["scan", activeScanId],
+    queryKey: ["scan", activeScanId ?? "none"],
     queryFn: () => api.scans.get(activeScanId as string),
-    enabled: Boolean(activeScanId),
+    enabled: Boolean(activeScanId) && Boolean(user),
     refetchInterval: (query) => {
       const data = query.state.data as ScanDetail | undefined;
       // 实时进度由 SSE 推送，轮询只做兜底；2.5 秒足够，过密会放大数据库查询。
@@ -440,50 +428,48 @@ export default function AgentPage() {
   const toolsQuery = useQuery({
     queryKey: ["tools"],
     queryFn: () => api.tools(),
+    enabled: Boolean(user),
     staleTime: 5 * 60 * 1000,
   });
+
+  const toolLabels = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const tool of toolsQuery.data ?? []) {
+      map[tool.name] = tool.display_name || tool.name;
+    }
+    return map;
+  }, [toolsQuery.data]);
 
   // 仅在 web/source 模式真正切换时套用预设，避免挂载时覆盖快照恢复的策略。
   const prevMode = useRef<AgentMode>(mode);
   useEffect(() => {
     if (prevMode.current === mode) return;
     prevMode.current = mode;
-    const preset = PROFILES[mode][0];
+    const preset = buildProfiles()[mode][0];
     setProfileKey(preset.key);
     setCats(preset.cats);
     setMaxSteps(preset.steps);
   }, [mode]);
 
-  useEffect(() => {
-    if (!strategyOpen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setStrategyOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [strategyOpen]);
-
   const uploadSource = useMutation({
     mutationFn: (file: File) => api.sources.upload(file),
     onSuccess: (data) => {
       setAttachment({ id: data.id, filename: data.filename, file_count: data.file_count });
-      toast.push(`已索引 ${data.filename} 中的 ${data.file_count} 个文件`, "success");
+      toast.push(t("agent.toast.files_indexed", { filename: data.filename, count: data.file_count }), "success");
       queryClient.invalidateQueries({ queryKey: ["sources"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
     onError: (err: Error) => toast.push(err.message, "error"),
   });
 
-  const pickSource = (event: ChangeEvent<HTMLInputElement>) => {
-    const picked = event.target.files?.[0];
-    event.target.value = "";
+  const selectFile = (picked: File) => {
     if (!picked) return;
     if (!/\.zip$/i.test(picked.name)) {
-      toast.push("目前只支持 ZIP 源码包", "error");
+      toast.push(t("agent.toast.zip_only"), "error");
       return;
     }
     if (picked.size > MAX_UPLOAD_BYTES) {
-      toast.push(`压缩包不能超过 ${MAX_UPLOAD_MB} MB`, "error");
+      toast.push(t("agent.toast.too_large", { mb: MAX_UPLOAD_MB }), "error");
       return;
     }
     uploadSource.mutate(picked);
@@ -552,16 +538,16 @@ export default function AgentPage() {
     },
     onSuccess: (created, payload) => {
       scanKeys.current.delete(JSON.stringify(payload));
+      setDraftBackup(null);
       setMessages((current) => [
         ...current.map((item) =>
-          item.kind === "auth" ? { ...item, kind: undefined, text: "授权已确认，任务已提交。" } : item,
+          item.kind === "auth" ? { ...item, kind: undefined, text: t("agent.auth_confirmed") } : item,
         ),
         {
           id: uid(),
           role: "assistant",
-          text: payload.sourceId
-            ? "源码索引已就绪，正在沙箱中做静态审查。我会先梳理入口与依赖，再按风险优先级逐项检查，右侧终端会实时显示读取文件和运行工具的过程。"
-            : "任务已创建，正在隔离沙箱中执行。我会先抓取页面，再根据观察结果选择工具；右侧终端会实时显示我下达的指令和执行结果。",
+          scanId: created.id,
+          text: t(payload.sourceId ? "agent.start.source" : "agent.start.web"),
         },
       ]);
       setPendingAuth(null);
@@ -569,14 +555,25 @@ export default function AgentPage() {
       setAttachment(null);
       setActiveScanId(created.id);
       setParams({ scan: created.id }, { replace: true });
+      setOpenPanel(null);
       queryClient.invalidateQueries({ queryKey: ["scans"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
-      toast.push(`审查任务已创建 · ${payload.url || payload.sourceName}`, "success");
+      toast.push(t("agent.toast.created", { target: payload.url || payload.sourceName || "" }), "success");
     },
     onError: (err: Error) => {
+      if (err instanceof ApiError && err.status === 402) {
+        // 积分不足时保留授权卡片，用户签到或切换个人 API 后可直接再次提交。
+        setPointsOpen(true);
+        return;
+      }
       setMessages((current) => [
         ...current.filter((item) => item.kind !== "auth"),
-        { id: uid(), role: "assistant", kind: "error", text: `创建任务失败：${err.message}` },
+        {
+          id: uid(),
+          role: "assistant",
+          kind: "error",
+          text: t("agent.error.create", { error: err.message }),
+        },
       ]);
       setPendingAuth(null);
     },
@@ -585,29 +582,47 @@ export default function AgentPage() {
   const cancelScan = useMutation({
     mutationFn: (scanId: string) => api.scans.cancel(scanId),
     onSuccess: (_, scanId) => {
-      toast.push("已请求终止当前任务", "info");
+      toast.push(t("agent.toast.cancel_requested"), "info");
       queryClient.invalidateQueries({ queryKey: ["scan", scanId] });
       queryClient.invalidateQueries({ queryKey: ["scans"] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
     },
-    onError: (err: Error) => toast.push(err.message, "error"),
+    onError: (err: Error) => {
+      setStopRequestedFor(null);
+      toast.push(err.message, "error");
+    },
   });
 
+  const stoppingState = cancelScan.isPending || (Boolean(activeScanId) && stopRequestedFor === activeScanId);
   const stopScan = () => {
-    if (!activeScanId || cancelScan.isPending) return;
+    if (!activeScanId || stoppingState) return;
+    setStopRequestedFor(activeScanId);
     cancelScan.mutate(activeScanId);
   };
+
+  const announced = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const data = detail.data;
     if (!data) return;
+    if (data.status === "completed" || data.status === "failed" || data.status === "cancelled") {
+      if (stopRequestedFor === data.id) setStopRequestedFor(null);
+    }
     if (!["completed", "failed", "cancelled"].includes(data.status)) return;
     const key = `${data.id}:${data.status}`;
     if (announced.current.has(key)) return;
     announced.current.add(key);
     setMessages((current) => {
       // 重挂载后快照里已有该任务的终态消息，避免重复追加。
-      if (current.some((item) => item.scanId === data.id)) return current;
+      if (
+        current.some(
+          (item) =>
+            item.scanId === data.id &&
+            (item.kind === "done" || item.kind === "error" || item.kind === "cancelled"),
+        )
+      ) {
+        return current;
+      }
       if (data.status === "completed") {
         return [
           ...current,
@@ -618,7 +633,10 @@ export default function AgentPage() {
             scanId: data.id,
             findingCount: data.finding_count,
             summary: data.summary || "",
-            text: `审查完成，共发现 ${data.finding_count} 个问题。${data.summary ? `\n\n${data.summary}` : ""}`,
+            text: t("agent.done.summary", {
+              count: data.finding_count,
+              summary: data.summary ? `\n\n${data.summary}` : "",
+            }),
           },
         ];
       }
@@ -630,54 +648,19 @@ export default function AgentPage() {
             role: "assistant",
             kind: "error",
             scanId: data.id,
-            text: `审查失败：${data.error || data.stopped_reason || "未知原因"}`,
+            text: t("agent.done.failed", {
+              reason: data.error || data.stopped_reason || t("agent.unknown_reason"),
+            }),
           },
         ];
       }
       return [
         ...current,
-        { id: uid(), role: "assistant", scanId: data.id, text: "任务已取消。可以发送新的网址重新开始。" },
+        { id: uid(), role: "assistant", kind: "cancelled", scanId: data.id, text: t("agent.cancelled") },
       ];
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail.data]);
-
-  useEffect(() => {
-    if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
-  }, [messages, scan?.progress, scan?.stage]);
-
-  const terminalLines = scan?.steps ?? [];
-  const lastToolEvent = useMemo(() => {
-    const events = scan?.events ?? [];
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (events[i].kind === "tool") return events[i];
-    }
-    return null;
-  }, [scan?.events]);
-
-  useEffect(() => {
-    if (terminalRef.current) terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
-  }, [terminalLines.length, lastToolEvent?.id, scan?.progress]);
-
-  const thoughts = useMemo(() => {
-    const events = scan?.events ?? [];
-    return events
-      .filter((item) => item.kind === "thought")
-      .slice(-2)
-      .map((item) => item.message);
-  }, [scan?.events]);
-
-  const toolCalls = useMemo(() => {
-    const events = scan?.events ?? [];
-    return events.filter((item) => item.kind === "tool").slice(-4);
-  }, [scan?.events]);
-
-  const runningCommand = useMemo(() => {
-    if (!running || !lastToolEvent) return null;
-    if (!lastToolEvent.message.startsWith("运行")) return null;
-    const argv = lastToolEvent.payload?.argv;
-    if (Array.isArray(argv) && argv.length) return argv.join(" ");
-    return lastToolEvent.message.replace(/^运行\s*/, "");
-  }, [running, lastToolEvent]);
 
   const activePreset =
     profileKey === "custom"
@@ -685,14 +668,13 @@ export default function AgentPage() {
       : profiles.find((item) => item.key === profileKey) ??
         profiles.find((item) => item.steps === maxSteps && sameCats(item.cats, cats));
   const activeKey = activePreset?.key ?? "custom";
-  const activeName = activePreset?.name ?? "自定义";
-  const activeDesc =
-    activePreset?.desc ?? "按需组合工具类别与轮数，适合已经明确检查范围的场景。";
+  const activeName = activePreset?.name ?? t("agent.custom_name");
+  const activeDesc = activePreset?.desc ?? t("agent.custom_desc");
 
   const categoryItems = modeCats
     .map((cat) => ({
       key: cat,
-      label: CATEGORY_LABEL[cat] ?? cat,
+      label: categoryLabel(cat),
       count: (toolsQuery.data ?? []).filter((tool) => tool.category === cat).length,
     }))
     .filter((item) => item.count > 0);
@@ -709,9 +691,7 @@ export default function AgentPage() {
     setMaxSteps(preset.steps);
   };
 
-  const applyCustom = () => {
-    setProfileKey("custom");
-  };
+  const applyCustom = () => setProfileKey("custom");
 
   const toggleCategory = (cat: string) => {
     setCats((current) => {
@@ -728,18 +708,105 @@ export default function AgentPage() {
     setProfileKey("custom");
   };
 
-  const send = () => {
-    if (running) {
-      toast.push("当前任务仍在执行，请先终止或等待完成", "info");
+  const requireLogin = () => {
+    navigate("/login", { state: { from: location.pathname + location.search } });
+  };
+
+  // 访客状态：点击任意按钮或输入控件都先引导登录，不在未登录时发起操作。
+  const handleGuestClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!guest) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const interactive = target.closest<HTMLElement>(
+      'button, a[href], input, textarea, select, label, [role="button"], [role="option"], [role="menuitem"], [role="switch"], [role="combobox"], [contenteditable="true"]',
+    );
+    if (!interactive) return;
+    if (interactive.matches(":disabled")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    requireLogin();
+  };
+
+  const turns = useMemo(() => buildTurns(messages), [messages]);
+  const realMessages = useMemo(() => visibleMessages(messages), [messages]);
+  const startMode = realMessages.length === 0 && !activeScanId && !pendingAuth;
+  sessionStateRef.current = { sessionId, nonBlank: !startMode };
+  const autoHeaderTitle = realMessages.some((item) => item.role === "user")
+    ? sessionTitle(messages)
+    : t("nav.agent");
+  const headerTitle = currentCustomTitle?.trim() || autoHeaderTitle;
+
+  useEffect(() => {
+    if (!setMobileTitle) return;
+    setMobileTitle(headerTitle);
+    return () => setMobileTitle(null);
+  }, [headerTitle, setMobileTitle]);
+
+  const agentBusyNow = running || createScan.isPending || uploadSource.isPending || stoppingState;
+  useEffect(() => {
+    if (!setAgentBusy) return;
+    setAgentBusy({ sessionId, busy: agentBusyNow });
+  }, [setAgentBusy, sessionId, agentBusyNow]);
+  useEffect(() => {
+    if (!setAgentBusy) return;
+    return () => setAgentBusy(null);
+  }, [setAgentBusy]);
+
+  const focusComposer = () => {
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleQuickAction = (action: "structure" | "explain" | "changes") => {
+    if (guest) {
+      requireLogin();
       return;
     }
+    if (action === "structure") {
+      setInput(t("agent.quick.structure_prompt"));
+      focusComposer();
+      return;
+    }
+    if (action === "explain") {
+      setInput(t("agent.quick.explain_prompt"));
+      focusComposer();
+      return;
+    }
+    const target = [...turns]
+      .reverse()
+      .find((turn) => turn.scanId && turn.assistants.some((item) => item.kind === "done"));
+    if (!target) {
+      toast.push(t("agent.quick.changes_none"), "info");
+      return;
+    }
+    setFocusChange((prev) => ({ turnId: target.id, signal: prev.signal + 1 }));
+  };
+
+  const send = () => {
+    if (guest) {
+      requireLogin();
+      return;
+    }
+    if (running) {
+      toast.push(t("agent.toast.running_busy"), "info");
+      return;
+    }
+    if (uploadSource.isPending || createScan.isPending) return;
     const text = input.trim();
     if (!text && !attachment) return;
     const bundle = attachment;
+    if (startMode && dockRef.current) {
+      flipFromRef.current = dockRef.current.getBoundingClientRect();
+    }
+    setDraftBackup({ text, attachment: bundle });
+    setOpenPanel(null);
     setInput("");
     setMessages((current) => [
       ...current,
-      { id: uid(), role: "user", text: text || `审查源码包 ${bundle?.filename ?? ""}` },
+      {
+        id: uid(),
+        role: "user",
+        text: text || t("agent.msg.source_uploaded", { filename: bundle?.filename ?? "" }),
+      },
     ]);
 
     if (bundle) {
@@ -748,7 +815,7 @@ export default function AgentPage() {
       setPendingAuth({
         msgId,
         url: "",
-        objective: text || `审查源码包 ${bundle.filename} 中的安全问题`,
+        objective: text || t("agent.msg.source_objective", { filename: bundle.filename }),
         sourceId: bundle.id,
         sourceName: bundle.filename,
       });
@@ -758,7 +825,12 @@ export default function AgentPage() {
           id: msgId,
           role: "assistant",
           kind: "auth",
-          text: `已读取源码包 ${bundle.filename}（索引 ${bundle.file_count} 个文件）。我会按「${activeName} · ${maxSteps} 轮」在沙箱里做静态审查：先梳理入口与依赖，再按风险优先级检查注入、越权、敏感信息与不安全配置。请确认你拥有对该代码的审查授权。`,
+          text: t("agent.msg.source_intro", {
+            filename: bundle.filename,
+            count: bundle.file_count,
+            profile: activeName,
+            steps: maxSteps,
+          }),
         },
       ]);
       return;
@@ -767,11 +839,7 @@ export default function AgentPage() {
     if (REPO_PATTERN.test(text)) {
       setMessages((current) => [
         ...current,
-        {
-          id: uid(),
-          role: "assistant",
-          text: "当前环境暂不支持直接从仓库地址拉取代码。请在仓库页面选择 Code → Download ZIP 下载后，点输入框右侧的回形针上传，我会立即建立索引并开始审查。",
-        },
+        { id: uid(), role: "assistant", text: t("agent.msg.repo_unsupported") },
       ]);
       return;
     }
@@ -783,9 +851,7 @@ export default function AgentPage() {
         {
           id: uid(),
           role: "assistant",
-          text: running
-            ? "当前任务仍在沙箱中执行，右侧终端会持续更新。你也可以点回形针上传源码 ZIP，或直接发送新的完整网址（https://…）开始另一轮审查。"
-            : "我需要一个完整的目标网址才能开始挖掘，例如 https://example.com/login。如果是要审源码，点输入框右侧的回形针上传 ZIP 源码包即可。",
+          text: t(running ? "agent.msg.running_hint" : "agent.msg.need_url"),
         },
       ]);
       return;
@@ -799,15 +865,23 @@ export default function AgentPage() {
         id: msgId,
         role: "assistant",
         kind: "auth",
-        targetUrl: target,
-        objective: text,
-        text: `准备按「${activeName} · ${maxSteps} 轮」对 ${target} 发起隔离沙箱审查：抓取页面、识别技术栈，再按风险优先级调用 ${selectedToolCount || "已配置的"} 个工具检查注入、敏感文件、配置与认证相关问题。请确认你拥有对该目标的合法测试授权。`,
+        text: t("agent.msg.web_auth_draft", {
+          profile: activeName,
+          steps: maxSteps,
+          target,
+          tools: selectedToolCount || t("agent.msg.configured_tools"),
+        }),
       },
     ]);
   };
 
   const startAuthorized = () => {
     if (!pendingAuth || !authChecked) return;
+    // 内置模型余额为 0 时先提示积分不足，不自动切换模型来源。
+    if (overview?.model.effective_source === "builtin" && overview.points.balance <= 0) {
+      setPointsOpen(true);
+      return;
+    }
     createScan.mutate({
       url: pendingAuth.url,
       objective: pendingAuth.objective,
@@ -817,8 +891,30 @@ export default function AgentPage() {
     });
   };
 
+  const cancelAuth = (msgId: string) => {
+    setMessages((current) =>
+      current.map((msg) =>
+        msg.id === msgId ? { ...msg, kind: undefined, text: t("agent.auth.cancelled") } : msg,
+      ),
+    );
+    setPendingAuth(null);
+    setAuthChecked(false);
+  };
+
+  const restoreDraft = () => {
+    if (!draftBackup) return;
+    setInput(draftBackup.text);
+    if (draftBackup.attachment) setAttachment(draftBackup.attachment);
+    setDraftBackup(null);
+    setOpenPanel(null);
+    focusComposer();
+  };
+
   const applySession = (record: AgentSession) => {
     setSessionId(record.id);
+    lastActivitySigRef.current = messagesActivitySignature(record.snapshot.messages);
+    saveWarnedRef.current = false;
+    setCurrentCustomTitle(record.customTitle ?? null);
     setMessages(record.snapshot.messages);
     setActiveScanId(record.snapshot.activeScanId);
     setAttachment(record.snapshot.attachment);
@@ -828,676 +924,184 @@ export default function AgentPage() {
     setPendingAuth(record.snapshot.pendingAuth);
     setAuthChecked(record.snapshot.authChecked);
     setInput("");
-    setStrategyOpen(false);
+    setOpenPanel(null);
+    setTerminalScanId(null);
+    setDraftBackup(null);
+    setStopRequestedFor(null);
+    setFocusChange({ turnId: null, signal: 0 });
     const next = new URLSearchParams(window.location.search);
+    next.delete("session");
     if (record.snapshot.activeScanId) next.set("scan", record.snapshot.activeScanId);
     else next.delete("scan");
     setParams(next, { replace: true });
   };
 
-  const switchSession = (id: string) => {
-    setHistoryOpen(false);
-    if (id === sessionId) return;
-    const record = historyRef.current.find((item) => item.id === id);
-    if (!record) return;
-    applySession(record);
-  };
-
   const startBlankSession = () => {
     const nextId = uid();
     setSessionId(nextId);
-    setMessages([
-      {
-        id: uid(),
-        role: "assistant",
-        text: "新的会话已开始。发送目标网址或上传源码 ZIP，我会在沙箱中继续挖掘。",
-      },
-    ]);
+    lastActivitySigRef.current = "";
+    saveWarnedRef.current = false;
+    setCurrentCustomTitle(null);
+    setMessages([]);
     setActiveScanId(null);
     setParams({}, { replace: true });
     setPendingAuth(null);
     setAuthChecked(false);
     setAttachment(null);
     setInput("");
-    setStrategyOpen(false);
-    setHistoryOpen(false);
+    setOpenPanel(null);
+    setTerminalScanId(null);
+    setDraftBackup(null);
+    setStopRequestedFor(null);
+    setFocusChange({ turnId: null, signal: 0 });
     return nextId;
-  };
-
-  const deleteSession = (id: string) => {
-    setConfirmDeleteId(null);
-    const target = historyRef.current.find((item) => item.id === id);
-    if (!target) return;
-    if (id === sessionId && running) {
-      toast.push("任务执行中，结束后才能删除当前对话", "info");
-      return;
-    }
-    const remaining = historyRef.current.filter((item) => item.id !== id);
-    historyRef.current = remaining;
-    setHistory(remaining);
-    if (id === sessionId) {
-      const next = remaining[0];
-      const nextId = next ? next.id : startBlankSession();
-      if (next) applySession(next);
-      writeAgentStore({ currentId: nextId, sessions: remaining });
-    } else {
-      writeAgentStore({ currentId: sessionId, sessions: remaining });
-    }
-    toast.push("对话已删除", "success");
-    if (!remaining.length) setHistoryOpen(false);
   };
 
   const resetSession = () => {
     if (running) return;
-    // 当前会话已写入历史，这里只切换到一条新会话；顺手清掉空白会话避免堆积。
-    const cleaned = historyRef.current.filter((item) => !isBlankSession(item));
-    historyRef.current = cleaned;
-    setHistory(cleaned);
     startBlankSession();
   };
 
-  const showSuggestions = messages.length <= 1 && !strategyOpen && !attachment;
+  const openTerminal = (scanId: string) => {
+    setOpenPanel(null);
+    setTerminalScanId(scanId);
+  };
+
+  const envState: "checking" | "ready" | "busy" | "fallback" = running
+    ? "busy"
+    : !sandbox
+      ? "checking"
+      : sandboxReady
+        ? "ready"
+        : "fallback";
+  const envText = running
+    ? t("agent.sandbox.running", { progress: scan?.progress ?? 0 })
+    : !sandbox
+      ? t("agent.header.env_checking")
+      : sandboxReady
+        ? t("agent.header.env_ready")
+        : t("agent.sandbox.none");
+
+  const showQuickActions = !input.trim() && !attachment && !uploadSource.isPending && openPanel === null;
+  const canRestoreDraft = Boolean(draftBackup) && !input.trim() && !attachment && !pendingAuth;
+
+  const { contextSafe } = useGSAP({ scope: pageRef });
+
+  // 初始输入框进入底部：按布局前后真实位置计算位移，结束后清理变换。
+  useLayoutEffect(() => {
+    const from = flipFromRef.current;
+    if (!from) return;
+    flipFromRef.current = null;
+    const dock = dockRef.current;
+    if (!dock || reduceMotion) return;
+    const to = dock.getBoundingClientRect();
+    const deltaY = from.top - to.top;
+    if (Math.abs(deltaY) < 1) return;
+    contextSafe(() => {
+      gsap.fromTo(
+        dock,
+        { y: deltaY },
+        { y: 0, duration: 0.26, ease: "power3.out", clearProps: "transform" },
+      );
+    })();
+  }, [messages.length, reduceMotion, contextSafe]);
 
   return (
     <div
-      className="agent-page"
-      style={
-        {
-          "--agent-left": `${split.width}px`,
-          "--agent-top": `${splitY.width}px`,
-        } as CSSProperties
-      }
+      className={`aw-page${fromWelcome ? " agent-page--enter" : ""}`}
+      ref={pageRef}
+      tabIndex={-1}
+      onClickCapture={handleGuestClickCapture}
     >
-      <section className="agent-chat">
-        <header className="agent-chat-head">
-          <div className="agent-brand">
-            <div className="agent-avatar">VH</div>
-            <div className="agent-brand-text">
-              <strong>VulnHunter AI</strong>
-              <span>
-                <i className={`agent-live-dot ${running ? "busy" : ""}`} />
-                {running ? `沙箱执行中 · ${scan?.progress ?? 0}%` : "Kali 沙箱已就绪"}
-              </span>
-            </div>
-          </div>
-          <div className="agent-head-actions">
-            <div className="agent-history" ref={historyMenuRef}>
-              <button
-                className={`agent-head-btn ${historyOpen ? "active" : ""}`}
-                onClick={() => setHistoryOpen((value) => !value)}
-                aria-haspopup="menu"
-                aria-expanded={historyOpen}
-                title="切换历史对话"
-              >
-                对话记录
-                <span className="agent-history-count">{history.length}</span>
-              </button>
-              {historyOpen ? (
-                <div className="agent-history-menu" role="menu">
-                  <div className="agent-history-head">
-                    <span className="agent-history-label">对话记录</span>
-                    <span className="agent-history-total">{history.length}</span>
-                  </div>
-                  <div className="agent-history-list">
-                    {history.map((item, index) => (
-                      <div
-                        key={item.id}
-                        className={`agent-history-item ${item.id === sessionId ? "current" : ""}`}
-                        style={{ animationDelay: `${Math.min(index, 6) * 26}ms` }}
-                      >
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="agent-history-main"
-                          onClick={() => switchSession(item.id)}
-                        >
-                          <span className="agent-history-glyph" aria-hidden="true">
-                            ›_
-                          </span>
-                          <span className="agent-history-body">
-                            <span className="agent-history-title">{item.title}</span>
-                            <span className="agent-history-meta">
-                              {item.id === sessionId ? (
-                                <span className="agent-history-badge">当前</span>
-                              ) : null}
-                              <span className="agent-history-count-chat">
-                                {item.snapshot.messages.length} 条消息
-                              </span>
-                              <span className="agent-history-dot">·</span>
-                              <span>{sessionTime(item.updatedAt)}</span>
-                            </span>
-                          </span>
-                          {item.id === sessionId ? (
-                            <span className="agent-history-pulse" aria-hidden="true" />
-                          ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          className={`agent-history-del ${confirmDeleteId === item.id ? "armed" : ""}`}
-                          disabled={item.id === sessionId && running}
-                          title={
-                            item.id === sessionId && running
-                              ? "任务执行中，结束后才能删除该对话"
-                              : confirmDeleteId === item.id
-                                ? "再次点击确认删除"
-                                : "删除该对话"
-                          }
-                          aria-label="删除该对话"
-                          onClick={() => {
-                            if (confirmDeleteId === item.id) deleteSession(item.id);
-                            else setConfirmDeleteId(item.id);
-                          }}
-                        >
-                          {confirmDeleteId === item.id ? (
-                            "确认删除"
-                          ) : (
-                            <svg
-                              viewBox="0 0 24 24"
-                              width="12"
-                              height="12"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.8"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            >
-                              <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                            </svg>
-                          )}
-                        </button>
-                      </div>
-                    ))}
-                    {!history.length ? (
-                      <div className="agent-history-empty">还没有历史对话</div>
-                    ) : null}
-                  </div>
-                  <div className="agent-history-foot">会话仅保存在当前浏览器 · 最多保留 10 条</div>
-                </div>
-              ) : null}
-            </div>
-            <Link className="agent-head-btn" to="/scans">
-              审查任务
-            </Link>
-            <button
-              className="agent-head-btn"
-              onClick={resetSession}
-              disabled={running}
-              title={running ? "任务执行中，结束后可开启新会话" : undefined}
-            >
-              新会话
-            </button>
-          </div>
-        </header>
-
-        <div className="agent-messages" ref={chatRef}>
-          {messages.map((item) => (
-            <div key={item.id} className={`agent-msg ${item.role}`}>
-              {item.role === "assistant" ? <div className="agent-avatar sm">VH</div> : null}
-              <div className={`agent-msg-body ${item.role === "user" ? "bubble" : ""}`}>
-                {item.role === "assistant" ? <div className="agent-name">VulnHunter AI</div> : null}
-                {item.kind === "done" ? (
-                  <div className="agent-done-card">
-                    <div className="agent-done-top">
-                      <span className="agent-done-check" aria-hidden="true">
-                        <svg
-                          viewBox="0 0 24 24"
-                          width="13"
-                          height="13"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.4"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <path d="M5 12.5l4.5 4.5L19 7.5" />
-                        </svg>
-                      </span>
-                      <span className="agent-done-labels">
-                        <span className="agent-done-title">审查完成</span>
-                        <span className="agent-done-sub">
-                          {item.scanId ? `SCAN ${shortId(item.scanId)}` : "任务已结束"}
-                        </span>
-                      </span>
-                      <span className="agent-done-tag">已完成</span>
-                    </div>
-                    {typeof item.findingCount === "number" ? (
-                      <div className={`agent-done-metric ${item.findingCount === 0 ? "clear" : ""}`}>
-                        <strong>{item.findingCount}</strong>
-                        <span>{item.findingCount === 0 ? "未发现可确认的问题" : "个问题已写入工作台"}</span>
-                      </div>
-                    ) : null}
-                    <div className="agent-done-summary">{item.summary || item.text}</div>
-                    {item.scanId ? (
-                      <div className="agent-done-actions">
-                        <Link className="agent-done-link primary" to="/workspace">
-                          去问题工作台
-                          <svg
-                            viewBox="0 0 24 24"
-                            width="12"
-                            height="12"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M5 12h13M13 6l6 6-6 6" />
-                          </svg>
-                        </Link>
-                        <Link className="agent-done-link" to={`/scans/${item.scanId}`}>
-                          查看任务详情
-                        </Link>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className={`agent-text ${item.kind === "error" ? "danger" : ""}`}>{item.text}</div>
-                )}
-                {item.kind === "auth" ? (
-                  <div className="agent-auth-card">
-                    <div className="agent-auth-title">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M12 3l8 4v6c0 4.5-3.4 7.7-8 8-4.6-.3-8-3.5-8-8V7z" />
-                        <path d="M9 12l2 2 4-4" />
-                      </svg>
-                      需要授权确认
-                    </div>
-                    <label className="agent-check">
-                      <input
-                        type="checkbox"
-                        checked={authChecked && pendingAuth?.msgId === item.id}
-                        onChange={(event) => setAuthChecked(event.target.checked)}
-                      />
-                      <span>我确认对该目标拥有合法测试授权，并理解扫描流量会从沙箱网络发出。</span>
-                    </label>
-                    <div className="agent-auth-actions">
-                      <button
-                        className="btn btn-sm btn-primary"
-                        disabled={createScan.isPending || !authChecked || pendingAuth?.msgId !== item.id}
-                        onClick={startAuthorized}
-                      >
-                        {createScan.isPending ? <span className="spinner dark" /> : null}
-                        开始审查
-                      </button>
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        disabled={createScan.isPending}
-                        onClick={() => {
-                          setMessages((current) =>
-                            current.map((msg) =>
-                              msg.id === item.id
-                                ? { ...msg, kind: undefined, text: "已取消，未创建任务。" }
-                                : msg,
-                            ),
-                          );
-                          setPendingAuth(null);
-                          setAuthChecked(false);
-                        }}
-                      >
-                        取消
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          ))}
-
-          {running ? (
-            <div className="agent-activity">
-              <div className="agent-activity-head">
-                <span className="agent-pulse" />
-                <strong>正在思考</strong>
-                <span className="agent-activity-stage">{scan?.stage}</span>
-                <span className="agent-activity-pct">{scan?.progress ?? 0}%</span>
-              </div>
-              <div className="agent-meter">
-                <span style={{ width: `${Math.max(3, scan?.progress ?? 0)}%` }} />
-              </div>
-              {thoughts.length ? (
-                <div className="agent-thought">
-                  {thoughts.map((item, index) => (
-                    <p key={index}>{item}</p>
-                  ))}
-                </div>
-              ) : null}
-              {toolCalls.length ? (
-                <div className="agent-tools">
-                  {toolCalls.map((item, index) => (
-                    <span
-                      key={item.id}
-                      className={`agent-tool-chip ${index === toolCalls.length - 1 ? "live" : ""}`}
-                    >
-                      <i />
-                      {item.message.length > 46 ? `${item.message.slice(0, 46)}…` : item.message}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="agent-composer">
-          {showSuggestions ? (
-            <div className="agent-suggests">
-              {SUGGESTIONS.map((item) => (
-                <button key={item} className="agent-suggest" onClick={() => setInput(item)}>
-                  {item}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          <div className={`agent-compose ${strategyOpen ? "open" : ""}`}>
-            {uploadSource.isPending || attachment ? (
-              <div className="agent-attach-chip">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 7h10l6 6v8H4zM14 7v6h6" />
-                </svg>
-                <span className="agent-attach-name">
-                  {uploadSource.isPending ? "正在上传并索引源码…" : attachment?.filename}
-                </span>
-                {attachment && !uploadSource.isPending ? (
-                  <>
-                    <span className="muted-2">{attachment.file_count} 个文件</span>
-                    <button
-                      className="agent-attach-remove"
-                      onClick={() => setAttachment(null)}
-                      aria-label="移除源码包"
-                    >
-                      ×
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-
-            <textarea
-              className="agent-input"
-              rows={1}
-              placeholder={running ? "任务执行中，请先终止或等待完成" : "回复，或在下方选择审查策略"}
-              value={input}
-              disabled={running}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey) {
-                  event.preventDefault();
-                  send();
-                }
-              }}
-            />
-
-            <div className="agent-compose-bar">
-              <button
-                className={`agent-strategy ${strategyOpen ? "open" : ""}`}
-                onClick={() => setStrategyOpen((current) => !current)}
-                aria-expanded={strategyOpen}
-                aria-haspopup="dialog"
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 6h10M4 12h6M4 18h12" />
-                  <circle cx="17" cy="6" r="2" />
-                  <circle cx="13" cy="12" r="2" />
-                  <circle cx="19" cy="18" r="2" />
-                </svg>
-                <span>{activeName}</span>
-                <span className="agent-strategy-meta">· {maxSteps} 轮</span>
-                <svg className="agent-strategy-caret" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M6 15l6-6 6 6" />
-                </svg>
-              </button>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".zip,application/zip"
-                hidden
-                onChange={pickSource}
-              />
-              <button
-                className="agent-icon-btn"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadSource.isPending || running}
-                title={running ? "任务执行中，结束后可上传源码包" : `上传源码包 ZIP（不超过 ${MAX_UPLOAD_MB} MB）`}
-                aria-label="上传源码包"
-              >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8" />
-                </svg>
-              </button>
-
-              <div className="agent-compose-tools">
-                {running ? (
-                  <button
-                    className="agent-send stop"
-                    disabled={cancelScan.isPending}
-                    onClick={stopScan}
-                    title="终止当前任务"
-                    aria-label="终止任务"
-                  >
-                    {cancelScan.isPending ? (
-                      <span className="spinner dark" />
-                    ) : (
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
-                        <rect x="6" y="6" width="12" height="12" rx="2.5" />
-                      </svg>
-                    )}
-                  </button>
-                ) : (
-                  <button
-                    className="agent-send"
-                    disabled={(!input.trim() && !attachment) || uploadSource.isPending}
-                    onClick={send}
-                    aria-label="发送"
-                  >
-                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M12 19V5M6 11l6-6 6 6" />
-                    </svg>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {strategyOpen ? (
-            <>
-              <div className="agent-pop-mask" onClick={() => setStrategyOpen(false)} />
-              <div className="agent-popover" role="dialog" aria-label="审查策略">
-                <div className="agent-pop-list">
-                  <div className="agent-pop-label">审查策略</div>
-                  {profiles.map((item) => (
-                    <button
-                      key={item.key}
-                      className={`agent-preset ${activeKey === item.key ? "active" : ""}`}
-                      onClick={() => applyProfile(item.key)}
-                    >
-                      <span className="agent-preset-main">
-                        <span className="agent-preset-name">
-                          {item.name}
-                          {item.tag ? <em>{item.tag}</em> : null}
-                        </span>
-                        <span className="agent-preset-sub">{item.vendor}</span>
-                      </span>
-                      {activeKey === item.key ? (
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M5 13l4 4 10-10" />
-                        </svg>
-                      ) : null}
-                    </button>
-                  ))}
-                  <button
-                    className={`agent-preset agent-preset-custom ${activeKey === "custom" ? "active" : ""}`}
-                    onClick={applyCustom}
-                  >
-                    <span className="agent-preset-main">
-                      <span className="agent-preset-name">自定义</span>
-                      <span className="agent-preset-sub">手动组合工具与轮数</span>
-                    </span>
-                    {activeKey === "custom" ? (
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M5 13l4 4 10-10" />
-                      </svg>
-                    ) : null}
-                  </button>
-                </div>
-
-                <div className="agent-pop-detail">
-                  <div className="agent-detail-head">
-                    <strong>{activeName}</strong>
-                    <span>
-                      {selectedToolCount} 个工具 · {maxSteps} 轮
-                    </span>
-                  </div>
-                  <p className="agent-detail-desc">{activeDesc}</p>
-
-                  <div className="agent-detail-rows">
-                    <div>
-                      <span>工具范围</span>
-                      <b>{cats.map((cat) => CATEGORY_LABEL[cat] ?? cat).join(" / ")}</b>
-                    </div>
-                    <div>
-                      <span>最大轮数</span>
-                      <b>{maxSteps}</b>
-                    </div>
-                    {mode === "web" ? (
-                      <div>
-                        <span>利用验证</span>
-                        <b className={cats.includes("exploit") ? "on" : ""}>
-                          {cats.includes("exploit") ? "已启用" : "未启用"}
-                        </b>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="agent-detail-block">
-                    <div className="agent-detail-label">
-                      轮数<span>AI 规划—执行的最大循环次数</span>
-                    </div>
-                    <div className="agent-seg">
-                      {STEP_OPTIONS.map((step) => (
-                        <button
-                          key={step}
-                          className={maxSteps === step ? "active" : ""}
-                          onClick={() => changeSteps(step)}
-                        >
-                          {step} 轮
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="agent-detail-block">
-                    <div className="agent-detail-label">工具类别</div>
-                    <div className="agent-cats">
-                      {categoryItems.map((item) => (
-                        <button
-                          key={item.key}
-                          className={`agent-cat ${cats.includes(item.key) ? "on" : ""}`}
-                          onClick={() => toggleCategory(item.key)}
-                        >
-                          {item.label}
-                          <i>{item.count}</i>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <p className="agent-detail-foot">工具越少单轮越快，轮数越多覆盖越深。</p>
-                </div>
-              </div>
-            </>
-          ) : null}
-        </div>
-      </section>
-
-      <div
-        className={`agent-split ${split.dragging || splitY.dragging ? "dragging" : ""}`}
-        role="separator"
-        aria-label="拖动调整对话与终端大小"
-        title="拖动调整大小，双击恢复默认"
-        tabIndex={0}
-        onPointerDown={(event) => (narrow() ? splitY : split).onPointerDown(event)}
-        onKeyDown={(event) => (narrow() ? splitY : split).onKeyDown(event)}
-        onDoubleClick={() => (narrow() ? splitY : split).reset()}
+      <AgentHeader
+        envState={envState}
+        envText={envText}
+        running={running}
+        openPanel={openPanel}
+        onOpenPanel={(panel) => setOpenPanel((current) => (current === panel ? null : panel))}
+        onClosePanel={() => setOpenPanel(null)}
+        onNewSession={resetSession}
+        terminalEnabled={Boolean(activeScanId)}
+        onOpenTerminal={() => {
+          if (activeScanId) openTerminal(activeScanId);
+        }}
       />
 
-      <section className="agent-terminal">
-        <header className="agent-terminal-head">
-          <div className="term-dots">
-            <span />
-            <span />
-            <span />
+      <div className={`aw-body${startMode ? " aw-body--start" : ""}`}>
+        {startMode ? (
+          <div className="aw-start">
+            <VhLogo className="aw-start-logo" />
+            <h1 className="aw-start-title">{t("agent.start.title")}</h1>
           </div>
-          <div className="agent-terminal-title">
-            <strong>kali@vuln-sandbox</strong>
-            <span>{scan ? `${shortId(scan.id)} · ${scan.mode === "web" ? "web" : "source"}` : "zsh · 等待接入"}</span>
-          </div>
-          <span className={`agent-term-status ${running ? "live" : scan ? "connected" : ""}`}>
-            <i />
-            {running ? "执行中" : scan ? "已连接" : "待命"}
-          </span>
-        </header>
+        ) : null}
 
-        <div className="agent-terminal-body" ref={terminalRef}>
-          {!scan ? (
-            <div className="term-empty">
-              <p className="term-empty-line">
-                <span className="term-prompt">{TERMINAL_PROMPT}</span> 等待任务…
-                <span className="term-caret" />
-              </p>
-              <p className="term-empty-hint">
-                在左侧发送目标网址并确认授权后，这里会实时回放 Agent 在沙箱内执行的命令与输出。
-              </p>
-            </div>
-          ) : (
-            <>
-              <div className="term-line term-meta term-overview">
-                <span># {scan.target_url || shortId(scan.id)}</span>
-                <span>mode {scan.mode}</span>
-                <span>status {scan.status}</span>
-              </div>
-              {terminalLines.map((step) => (
-                <div key={step.id} className="term-block">
-                  <div className="term-line term-cmd">
-                    <span className="term-prompt">{TERMINAL_PROMPT}</span>
-                    <span>{step.command}</span>
-                  </div>
-                  {step.output ? (
-                    <pre className="term-out">{step.output.split("\n").slice(-40).join("\n")}</pre>
-                  ) : null}
-                  {!step.output && step.stderr ? (
-                    <pre className="term-out term-err">{step.stderr.split("\n").slice(-40).join("\n")}</pre>
-                  ) : null}
-                  <div className="term-line term-meta">
-                    <span className={step.exit_code === 0 ? "term-ok" : "term-bad"}>
-                      {step.exit_code === 0 ? "✓" : "✕"} exit {step.exit_code ?? "-"}
-                    </span>
-                    <span>{step.duration_ms}ms</span>
-                    <span>{step.tool}</span>
-                  </div>
-                </div>
-              ))}
-              {runningCommand ? (
-                <div className="term-line term-cmd term-running">
-                  <span className="term-prompt">{TERMINAL_PROMPT}</span>
-                  <span>{runningCommand}</span>
-                  <span className="term-caret" />
-                </div>
-              ) : null}
-              {!terminalLines.length && !runningCommand ? (
-                <div className="term-empty">
-                  <p className="term-empty-line">
-                    <span className="term-prompt">{TERMINAL_PROMPT}</span> 正在初始化沙箱…
-                    <span className="term-caret" />
-                  </p>
-                  <p className="term-empty-hint">Agent 正在抓取页面快照并规划下一步。</p>
-                </div>
-              ) : null}
-            </>
-          )}
+        <AgentThread
+          messages={messages}
+          sessionId={sessionId}
+          activeScanId={activeScanId}
+          activeDetail={scan}
+          activeLoading={detail.isLoading}
+          activeError={detail.error}
+          running={running}
+          toolLabels={toolLabels}
+          pendingAuth={pendingAuth}
+          authChecked={authChecked}
+          creating={createScan.isPending}
+          onAuthCheck={setAuthChecked}
+          onStartAuthorized={startAuthorized}
+          onCancelAuth={cancelAuth}
+          onOpenTerminal={openTerminal}
+          canRestoreDraft={canRestoreDraft}
+          onRestoreDraft={restoreDraft}
+          ui={uiBagRef.current}
+          focusChangeTurnId={focusChange.turnId}
+          focusChangeSignal={focusChange.signal}
+        />
+
+        <div className="aw-dock" ref={dockRef}>
+          <AgentComposer
+            mode={startMode ? "start" : "dock"}
+            input={input}
+            onInputChange={setInput}
+            textareaRef={textareaRef}
+            onSubmit={send}
+            onStop={stopScan}
+            running={running}
+            stopping={stoppingState}
+            submitting={createScan.isPending}
+            uploadPending={uploadSource.isPending}
+            attachment={attachment}
+            onSelectFile={selectFile}
+            onRemoveAttachment={() => setAttachment(null)}
+            agentMode={mode}
+            profiles={profiles}
+            activeKey={activeKey}
+            activeName={activeName}
+            activeDesc={activeDesc}
+            selectedToolCount={selectedToolCount}
+            maxSteps={maxSteps}
+            cats={cats}
+            categoryItems={categoryItems}
+            onApplyProfile={applyProfile}
+            onApplyCustom={applyCustom}
+            onToggleCategory={toggleCategory}
+            onChangeSteps={changeSteps}
+            openPanel={openPanel}
+            setOpenPanel={setOpenPanel}
+            scan={scan}
+            showQuickActions={showQuickActions}
+            onQuickAction={handleQuickAction}
+          />
         </div>
-      </section>
+      </div>
+
+      <TerminalDrawer
+        open={Boolean(terminalScanId)}
+        scanId={terminalScanId}
+        onClose={() => setTerminalScanId(null)}
+        toolLabels={toolLabels}
+      />
+      <PointsInsufficientDialog open={pointsOpen} onClose={() => setPointsOpen(false)} />
     </div>
   );
 }
