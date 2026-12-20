@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -10,15 +12,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, text
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.api import account, admin, auth, feedback, findings, notifications, pet, points, projects, scans, usage
 from app.api import settings as settings_api
 from app.core.config import settings
 from app.core.db import init_db, prewarm_pool, session_scope
+from app.core.logging import setup_logging
 from app.core.security import hash_password
 from app.models import SCAN_QUEUED, Scan, User, utcnow
 from app.services.sandbox import sandbox
 from app.worker import run_workers, worker_status
+
+setup_logging()
+logger = logging.getLogger(__name__)
+access_logger = logging.getLogger("vulnhunter.access")
 
 
 def _seed_admin() -> None:
@@ -35,6 +43,7 @@ def _seed_admin() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    logger.info("正在初始化数据库与 Worker...")
     init_db()
     _seed_admin()
     prewarm_pool()
@@ -42,9 +51,9 @@ async def lifespan(app: FastAPI):
     app.state.worker_stop = stop_event
     if settings.inline_worker:
         run_workers(stop_event, settings.worker_concurrency)
-    print("[vulnhunter] api ready, sandbox={}".format(sandbox.active_mode()), flush=True)
+    logger.info("API 启动完成：sandbox=%s", sandbox.active_mode())
     if not sandbox.docker_available():
-        print("[vulnhunter] docker not detected: tools fall back to local binaries", flush=True)
+        logger.warning("未检测到 Docker，工具将回退到本地二进制")
     try:
         yield
     except asyncio.CancelledError:
@@ -53,6 +62,65 @@ async def lifespan(app: FastAPI):
         pass
     finally:
         stop_event.set()
+        logger.info("API 已停止")
+
+
+class AccessLogMiddleware:
+    """记录 HTTP 请求耗时与状态码；SSE 流式响应直接透传，不缓冲响应体。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        started = time.perf_counter()
+        method = str(scope.get("method") or "-")
+        path = str(scope.get("path") or "-")
+        client = scope.get("client")
+        client_host = client[0] if client else "-"
+        status_code = 500
+
+        async def send_wrapper(message: Message) -> None:
+            nonlocal status_code
+            if message.get("type") == "http.response.start":
+                status_code = int(message.get("status") or 500)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_wrapper)
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            access_logger.error(
+                "%s %s -> 500 %.1fms client=%s error=%s",
+                method,
+                path,
+                elapsed_ms,
+                client_host,
+                exc,
+            )
+            raise
+        else:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            if path in ("/api/health", "/api/health/ready"):
+                access_logger.debug(
+                    "%s %s -> %d %.1fms client=%s",
+                    method,
+                    path,
+                    status_code,
+                    elapsed_ms,
+                    client_host,
+                )
+            else:
+                access_logger.info(
+                    "%s %s -> %d %.1fms client=%s",
+                    method,
+                    path,
+                    status_code,
+                    elapsed_ms,
+                    client_host,
+                )
 
 
 app = FastAPI(
@@ -70,6 +138,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition"],
 )
+app.add_middleware(AccessLogMiddleware)
 
 app.include_router(auth.router)
 app.include_router(projects.router)

@@ -102,6 +102,10 @@ class Settings:
     min_free_disk_mb: int = 500
     # 队列最老等待时间 / Worker 心跳超过该值视为消费停滞，就绪探针据此返回 503。
     worker_stale_seconds: int = 180
+    # 后端日志：按自然日写入 log_dir/vulnhunter-YYYY-MM-DD.log，保留天数 0 表示不自动清理。
+    log_dir: Path = field(default_factory=lambda: BACKEND_DIR / "data" / "logs")
+    log_level: str = "INFO"
+    log_retention_days: int = 30
 
     # Pip 宠物：固定上线日期，仅计算该日期及之后的签到亲密度。
     pet_affection_start_date: str = "2026-12-19"
@@ -126,7 +130,7 @@ class Settings:
         return self.database_url.startswith("sqlite")
 
     def ensure_dirs(self) -> None:
-        for path in (self.data_dir, self.upload_dir, self.artifact_dir, self.workspace_dir):
+        for path in (self.data_dir, self.upload_dir, self.artifact_dir, self.workspace_dir, self.log_dir):
             path.mkdir(parents=True, exist_ok=True)
 
 
@@ -155,7 +159,12 @@ def load_settings() -> Settings:
     database_url = _env("VULNHUNTER_DATABASE_URL", "sqlite:///" + (data_dir / "vulnhunter.db").as_posix())
     origins = _env("VULNHUNTER_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     frontend_dist_env = _env("VULNHUNTER_FRONTEND_DIST")
+    log_dir_env = _env("VULNHUNTER_LOG_DIR")
+    log_dir = Path(log_dir_env).resolve() if log_dir_env else data_dir / "logs"
     return Settings(
+        log_dir=log_dir,
+        log_level=(_env("VULNHUNTER_LOG_LEVEL", "INFO") or "INFO").strip().upper(),
+        log_retention_days=max(0, _env_int("VULNHUNTER_LOG_RETENTION_DAYS", 30)),
         secret_key=_load_or_create_secret(data_dir),
         data_dir=data_dir,
         database_url=database_url or "",

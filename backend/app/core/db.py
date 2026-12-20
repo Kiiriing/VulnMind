@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sqlite3
 from contextlib import contextmanager
 from typing import Iterator, Optional
@@ -12,6 +13,7 @@ from app.core.config import settings
 
 _engine: Optional[Engine] = None
 _session_factory: Optional[sessionmaker] = None
+logger = logging.getLogger(__name__)
 
 
 @event.listens_for(Engine, "connect")
@@ -108,12 +110,21 @@ def prewarm_pool() -> None:
                 idle = pool.checkedin()
             except Exception:  # noqa: BLE001
                 idle = None
-        print(
-            "[vulnhunter] postgres pool prewarm target={} idle_after={} elapsed_ms={:.1f} error={}".format(
-                target, idle, elapsed_ms, error or "-"
-            ),
-            flush=True,
-        )
+        if error:
+            logger.warning(
+                "PostgreSQL 连接池预热失败：target=%s idle_after=%s elapsed_ms=%.1f error=%s",
+                target,
+                idle,
+                elapsed_ms,
+                error,
+            )
+        else:
+            logger.info(
+                "PostgreSQL 连接池预热完成：target=%s idle_after=%s elapsed_ms=%.1f",
+                target,
+                idle,
+                elapsed_ms,
+            )
 
 
 def init_db() -> None:

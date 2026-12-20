@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import socket
@@ -13,8 +14,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
 from app.core.db import init_db, session_scope
+from app.core.logging import setup_logging
 from app.models import SCAN_FAILED, SCAN_QUEUED, SCAN_RUNNING, Scan, ScanEvent, utcnow
 from app.services.agent import run_scan
+
+logger = logging.getLogger(__name__)
 
 # 供健康检查判断队列是否真的有消费者。所有 Worker 线程共用同一份状态，
 # 独立心跳线程在长任务执行期间也会持续刷新，避免「正在跑长任务」被误判为 Worker 失效。
@@ -165,15 +169,18 @@ def worker_loop(stop_event: threading.Event, worker: Optional[str] = None) -> No
         try:
             with session_scope() as session:
                 claimed = claim_next(session, name)
-        except Exception:
+        except Exception as exc:
+            logger.warning("领取任务失败：%s", exc)
             stop_event.wait(2)
             continue
         if not claimed:
             stop_event.wait(settings.worker_poll_seconds)
             continue
+        logger.info("领取审查任务：scan=%s worker=%s", claimed, name)
         try:
             run_scan(claimed, name)
         except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("审查任务执行异常：scan=%s", claimed)
             with session_scope() as session:
                 scan = session.get(Scan, claimed)
                 if scan is not None and scan.status not in ("completed", "failed", "cancelled"):
@@ -220,6 +227,7 @@ def run_workers(stop_event: threading.Event, count: Optional[int] = None) -> Non
 
 
 def main() -> None:
+    setup_logging()
     init_db()
     stop = threading.Event()
 
@@ -232,10 +240,10 @@ def main() -> None:
     except ValueError:
         pass
     name = worker_id()
-    print("[worker] started {}".format(name), flush=True)
+    logger.info("Worker 启动：%s concurrency=%d", name, settings.worker_concurrency)
     run_workers(stop, settings.worker_concurrency)
     stop.wait()
-    print("[worker] stopped", flush=True)
+    logger.info("Worker 停止：%s", name)
 
 
 if __name__ == "__main__":

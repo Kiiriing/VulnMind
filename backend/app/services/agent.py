@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
-import traceback
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -48,6 +48,8 @@ from app.services.tools_registry import (
     tools_for_mode,
     validate_args,
 )
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """你是 VulnHunter AI 的自主安全审查代理，在隔离沙箱中代表已获授权的资产所有者工作。
 
@@ -126,6 +128,12 @@ class ScanRunner:
             if self.finished:
                 # 领取后、初始化前用户已取消，不要再覆盖取消状态或继续执行。
                 return
+            logger.info(
+                "开始审查任务：scan=%s worker=%s mode=%s",
+                self.scan_id,
+                self.worker_id or "-",
+                self.scan.mode if self.scan is not None else "-",
+            )
             # 用独立线程定期续租，避免模型/工具长调用期间租约过期被其他 Worker 重复领取。
             threading.Thread(
                 target=self._lease_keeper, args=(stop_lease,), daemon=True
@@ -152,14 +160,16 @@ class ScanRunner:
                 self.scan.stopped_reason = "模型未配置，仅完成确定性检查"
             self._finalize(None)
         except TargetRejected as exc:
+            logger.warning("任务目标被拒绝：scan=%s error=%s", self.scan_id, exc)
             self._finalize(str(exc))
         except LLMError as exc:
+            logger.error("模型调用失败：scan=%s error=%s", self.scan_id, exc)
             self._finalize("模型调用失败：{}".format(exc))
         except ScanSuperseded:
             # 已被取消或被新执行接管，迟到的状态、报告与事件一律作废。
-            pass
+            logger.info("审查任务已被取消或被新执行接管：scan=%s", self.scan_id)
         except Exception as exc:  # pragma: no cover - defensive
-            traceback.print_exc()
+            logger.exception("审查执行异常：scan=%s", self.scan_id)
             self._finalize("审查执行异常：{}".format(exc))
         finally:
             stop_lease.set()
@@ -884,6 +894,16 @@ class ScanRunner:
             "done",
             "审查结束：{} 条问题".format(len(findings)),
             {"status": final_status, "findings": len(findings)},
+        )
+        logger.info(
+            "审查任务结束：scan=%s status=%s findings=%d steps=%d tokens_in=%d tokens_out=%d elapsed=%.1fs",
+            self.scan_id,
+            final_status,
+            len(findings),
+            self.steps_used,
+            self.tokens_in,
+            self.tokens_out,
+            time.monotonic() - self.started,
         )
 
     def _coverage(self, findings: List[Finding]) -> Dict[str, Any]:

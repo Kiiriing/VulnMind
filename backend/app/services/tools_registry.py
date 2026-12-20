@@ -222,6 +222,46 @@ def _wordlist(args: Dict[str, Any]) -> str:
     return path
 
 
+def _sh_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def _zap_script(binary: str, url: str, minutes: int, extra: str = "") -> str:
+    """ZAP 脚本在容器内会校验 /zap/wrk 是否存在，且把报告路径强制拼到该目录。
+
+    这里先建目录、把 JSON 报告写到 /zap/wrk/report.json，结束后再输出到标准输出。
+    ZAP 退出码 0/1 表示“通过/有告警”，对本次扫描都算成功，2 才是错误。
+    """
+    return (
+        "mkdir -p /zap/wrk && "
+        "{binary} -t {url} -J report.json -m {minutes} -T 4 -I {extra}; rc=$?; "
+        "echo '--- ZAP JSON ---'; cat /zap/wrk/report.json 2>/dev/null; "
+        "[ $rc -le 1 ] && rc=0; exit $rc"
+    ).format(
+        binary=binary, url=_sh_quote(url), minutes=int(minutes), extra=extra
+    )
+
+
+def _gobuster_script(url: str, wordlist: str) -> str:
+    """SPA 站点对任意路径都返回 200，gobuster 会因通配符检测直接退出。
+
+    先探测一个随机路径，若返回 200 则按该响应长度设置 --exclude-length 区间，
+    并加 --force 让预检查失败时继续，避免整次扫描“无法判定”。
+    """
+    base = "-u {u} -w {w} -q -t 10 --timeout 10s".format(u=_sh_quote(url), w=_sh_quote(wordlist))
+    return (
+        "t={u}; "
+        "probe=\"$t/$(cat /proc/sys/kernel/random/uuid 2>/dev/null || date +%s)\"; "
+        "code=$(curl -sk -o /dev/null -w '%{{http_code}}' --max-time 8 \"$probe\"); "
+        "len=$(curl -sk -o /dev/null -w '%{{size_download}}' --max-time 8 \"$probe\"); "
+        "if [ \"$code\" = \"200\" ] && [ \"$len\" -gt 0 ] 2>/dev/null; then "
+        "low=$((len-300)); [ $low -lt 0 ] && low=0; "
+        "exec gobuster dir {base} --exclude-length \"$low-$((len+500))\" --force; "
+        "fi; "
+        "exec gobuster dir {base}"
+    ).format(u=_sh_quote(url), base=base)
+
+
 TOOLS: List[ToolSpec] = [
     # ---------------------------------------------------------------- reconnaissance
     ToolSpec(
@@ -383,70 +423,78 @@ TOOLS: List[ToolSpec] = [
                 "severity",
                 "enum",
                 "严重级别过滤",
-                default="low,medium,high,critical",
+                default="medium,high,critical",
                 choices=["low,medium,high,critical", "medium,high,critical", "high,critical"],
             ),
         ],
+        # 单 URL 场景下跑全量模板会超过工具超时（实测 14k 模板 300s 未完成），
+        # 这里限定到与「已知漏洞 / 错误配置 / 暴露面」相关的目录，并限制速率。
         builder=lambda a: [
             "-u",
             a["url"],
             "-t",
-            "/opt/vulnhunter/nuclei-templates",
+            "/opt/vulnhunter/nuclei-templates/http/exposures",
+            "-t",
+            "/opt/vulnhunter/nuclei-templates/http/misconfiguration",
+            "-t",
+            "/opt/vulnhunter/nuclei-templates/http/cves",
+            "-t",
+            "/opt/vulnhunter/nuclei-templates/http/default-logins",
+            "-t",
+            "/opt/vulnhunter/nuclei-templates/http/takeovers",
             "-severity",
-            a.get("severity", "low,medium,high,critical"),
+            a.get("severity", "medium,high,critical"),
+            "-etags",
+            "dos,fuzz,intrusive,brute-force,bruteforce",
+            "-rate-limit",
+            "300",
+            "-concurrency",
+            "25",
+            "-bulk-size",
+            "25",
             "-silent",
             "-no-color",
             "-no-interactsh",
             "-duc",
             "-timeout",
-            "10",
+            "5",
             "-retries",
             "0",
         ],
-        timeout=300,
+        timeout=420,
     ),
     ToolSpec(
         name="zap_baseline",
         display_name="ZAP 基线扫描",
         category="web",
         description="OWASP ZAP 被动基线扫描，检查响应头、Cookie、暴露文件等配置问题。",
-        binary="zap-baseline.py",
+        binary="sh",
         args=[
             ArgSpec("url", "url", "目标网址", required=True),
             ArgSpec("minutes", "int", "最长扫描分钟数", default=2),
         ],
         builder=lambda a: [
-            "-t",
-            a["url"],
-            "-J",
-            "/dev/stdout",
-            "-m",
-            str(a.get("minutes", 2)),
-            "-I",
+            "-c",
+            _zap_script("zap-baseline.py", a["url"], a.get("minutes", 2)),
         ],
-        timeout=300,
+        timeout=600,
     ),
     ToolSpec(
         name="zap_full_scan",
         display_name="ZAP 主动扫描",
         category="web",
         description="OWASP ZAP 主动扫描，发送攻击载荷检测注入、XSS、路径穿越等漏洞。",
-        binary="zap-full-scan.py",
+        binary="sh",
         risk=RISK_INTRUSIVE,
         args=[
             ArgSpec("url", "url", "目标网址", required=True),
-            ArgSpec("minutes", "int", "最长扫描分钟数", default=5),
+            ArgSpec("minutes", "int", "最长扫描分钟数", default=3),
         ],
         builder=lambda a: [
-            "-t",
-            a["url"],
-            "-J",
-            "/dev/stdout",
-            "-m",
-            str(a.get("minutes", 5)),
-            "-I",
+            "-c",
+            _zap_script("zap-full-scan.py", a["url"], a.get("minutes", 3), extra="-j"),
         ],
-        timeout=420,
+        timeout=900,
     ),
     ToolSpec(
         name="wapiti",
@@ -479,24 +527,13 @@ TOOLS: List[ToolSpec] = [
         display_name="目录爆破",
         category="web",
         description="枚举隐藏目录与备份文件。",
-        binary="gobuster",
+        binary="sh",
         risk=RISK_INTRUSIVE,
         args=[
             ArgSpec("url", "url", "目标网址", required=True),
             ArgSpec("wordlist", "enum", "字典规模", default="small", choices=["small", "medium"]),
         ],
-        builder=lambda a: [
-            "dir",
-            "-u",
-            a["url"],
-            "-w",
-            _wordlist(a),
-            "-q",
-            "-t",
-            "10",
-            "--timeout",
-            "10s",
-        ],
+        builder=lambda a: ["-c", _gobuster_script(a["url"], _wordlist(a))],
         timeout=240,
     ),
     ToolSpec(
