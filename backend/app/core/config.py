@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import List, Optional
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-REPO_DIR = BACKEND_DIR.parent
 
 try:  # optional: local development convenience (backend/.env)
     from dotenv import load_dotenv
@@ -50,8 +49,6 @@ def _env_int(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class Settings:
-    app_name: str = "VulnHunter AI"
-    environment: str = "development"
     secret_key: str = ""
     data_dir: Path = field(default_factory=lambda: BACKEND_DIR / "data")
     database_url: str = ""
@@ -74,7 +71,7 @@ class Settings:
     enable_exploitation_default: bool = True
 
     # Uploads
-    max_upload_mb: int = 100
+    max_upload_mb: int = 50
     max_extract_mb: int = 400
     max_indexed_files: int = 4000
 
@@ -95,11 +92,19 @@ class Settings:
     max_concurrent_patches: int = 1
     # SQLite 写锁等待时间；默认 8 秒在高并发写入时容易直接报 database is locked。
     db_busy_timeout_ms: int = 15000
+    # PostgreSQL 连接池：保留连接与溢出连接，以及启动时是否按总预算预热连接。
+    pg_pool_size: int = 5
+    pg_max_overflow: int = 10
+    pg_pool_timeout: int = 30
+    pg_pool_prewarm: bool = True
     # 上传/解压的并行数量与磁盘余量保护。
     max_concurrent_uploads: int = 2
     min_free_disk_mb: int = 500
     # 队列最老等待时间 / Worker 心跳超过该值视为消费停滞，就绪探针据此返回 503。
     worker_stale_seconds: int = 180
+
+    # Pip 宠物：固定上线日期，仅计算该日期及之后的签到亲密度。
+    pet_affection_start_date: str = "2026-12-19"
 
     # Served frontend build (optional)
     frontend_dist: Optional[Path] = None
@@ -151,7 +156,6 @@ def load_settings() -> Settings:
     origins = _env("VULNHUNTER_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
     frontend_dist_env = _env("VULNHUNTER_FRONTEND_DIST")
     return Settings(
-        environment=_env("VULNHUNTER_ENV", "development") or "development",
         secret_key=_load_or_create_secret(data_dir),
         data_dir=data_dir,
         database_url=database_url or "",
@@ -168,7 +172,7 @@ def load_settings() -> Settings:
         llm_timeout_seconds=_env_int("VULNHUNTER_LLM_TIMEOUT", 120),
         allow_private_targets=_env_bool("VULNHUNTER_ALLOW_PRIVATE_TARGETS", False),
         enable_exploitation_default=_env_bool("VULNHUNTER_ENABLE_EXPLOITATION", True),
-        max_upload_mb=_env_int("VULNHUNTER_MAX_UPLOAD_MB", 100),
+        max_upload_mb=_env_int("VULNHUNTER_MAX_UPLOAD_MB", 50),
         max_extract_mb=_env_int("VULNHUNTER_MAX_EXTRACT_MB", 400),
         max_indexed_files=_env_int("VULNHUNTER_MAX_INDEXED_FILES", 4000),
         inline_worker=_env_bool("VULNHUNTER_INLINE_WORKER", True),
@@ -181,9 +185,15 @@ def load_settings() -> Settings:
         sse_poll_seconds=max(0.5, float(_env("VULNHUNTER_SSE_POLL", "2.0") or "2.0")),
         max_concurrent_patches=max(1, _env_int("VULNHUNTER_MAX_CONCURRENT_PATCHES", 1)),
         db_busy_timeout_ms=max(1000, _env_int("VULNHUNTER_DB_BUSY_TIMEOUT_MS", 15000)),
+        pg_pool_size=max(1, _env_int("VULNHUNTER_PG_POOL_SIZE", 5)),
+        pg_max_overflow=max(0, _env_int("VULNHUNTER_PG_MAX_OVERFLOW", 10)),
+        pg_pool_timeout=max(1, _env_int("VULNHUNTER_PG_POOL_TIMEOUT", 30)),
+        pg_pool_prewarm=_env_bool("VULNHUNTER_PG_POOL_PREWARM", True),
         max_concurrent_uploads=max(1, _env_int("VULNHUNTER_MAX_CONCURRENT_UPLOADS", 2)),
         min_free_disk_mb=max(0, _env_int("VULNHUNTER_MIN_FREE_DISK_MB", 500)),
         worker_stale_seconds=max(30, _env_int("VULNHUNTER_WORKER_STALE_SECONDS", 180)),
+        pet_affection_start_date=_env("VULNHUNTER_PET_AFFECTION_START_DATE", "2026-12-19")
+        or "2026-12-19",
         frontend_dist=Path(frontend_dist_env).resolve() if frontend_dist_env else None,
     )
 

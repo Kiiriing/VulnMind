@@ -4,9 +4,8 @@ import asyncio
 import json
 import shutil
 import threading
-from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncGenerator, List, Optional
+from typing import AsyncGenerator, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
@@ -19,6 +18,7 @@ from app.api.deps import audit, current_user, get_db, get_scan
 from app.core.config import settings
 from app.core.db import session_scope
 from app.models import (
+    MODEL_SOURCE_BUILTIN,
     SCAN_CANCELLED,
     SCAN_COMPLETED,
     SCAN_FAILED,
@@ -43,6 +43,8 @@ from app.schemas import (
     ScanOut,
     ScanStepOut,
 )
+from app.services.model_access import resolve_model
+from app.services.points import get_balance
 from app.services.sandbox import sandbox
 from app.services.targets import TargetRejected, resolve_target
 from app.worker import append_event
@@ -203,6 +205,18 @@ def create_scan(
                         detail="同一请求标识对应的提交内容已变化，请使用新的请求标识",
                     )
                 return _serialize_scan(session, existing)
+
+        # 内置模型余额为 0 时，在发起新的模型调用前直接拦截，不自动切换模型来源。
+        resolved = resolve_model(session, user.id)
+        if (
+            resolved.configured
+            and resolved.source == MODEL_SOURCE_BUILTIN
+            and get_balance(session, user.id) <= 0
+        ):
+            raise HTTPException(
+                status_code=402,
+                detail="积分不足：请先每日签到获取积分，或在账户菜单切换到个人 API",
+            )
 
         per_user, total = _pending_counts(session, user.id)
         quota = _quota_error(per_user, total)

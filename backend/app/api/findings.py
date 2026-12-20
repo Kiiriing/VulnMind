@@ -18,21 +18,17 @@ from app.api.deps import (
     get_finding,
     get_patch,
     get_source,
-    get_scan,
 )
 from app.models import (
-    FINDING_ACCEPTED,
     FINDING_DEFERRED,
     FINDING_OPEN,
     Finding,
     Patch,
     Project,
-    Scan,
     SourceMatch,
     SourceVersion,
     User,
     Verification,
-    utcnow,
 )
 from app.schemas import (
     AssociateSourceIn,
@@ -325,6 +321,8 @@ def generate_patch(
     except patch_service.PatchBusy as exc:
         raise HTTPException(status_code=429, detail=str(exc), headers={"Retry-After": "10"})
     except patch_service.PatchError as exc:
+        if "积分不足" in str(exc):
+            raise HTTPException(status_code=402, detail=str(exc))
         raise HTTPException(status_code=422, detail=str(exc))
     except Exception as exc:  # pragma: no cover - model/network failures
         traceback.print_exc()

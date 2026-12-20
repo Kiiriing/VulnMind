@@ -243,6 +243,9 @@ def _literal(value: str) -> str:
 
 
 def upgrade() -> None:
+    # SQLite 不支持 COMMENT ON 语法，注释仅用于 PostgreSQL。
+    if op.get_bind().dialect.name != "postgresql":
+        return
     for table, (table_comment, columns) in COMMENTS.items():
         op.execute('COMMENT ON TABLE "{}" IS {}'.format(table, _literal(table_comment)))
         for column, comment in columns.items():
@@ -252,6 +255,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if op.get_bind().dialect.name != "postgresql":
+        return
     for table, (_, columns) in COMMENTS.items():
         op.execute('COMMENT ON TABLE "{}" IS NULL'.format(table))
         for column in columns:

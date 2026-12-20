@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import json
 import re
 import shutil
 import threading
@@ -22,18 +21,24 @@ from app.models import (
     PATCH_DISCARDED,
     PATCH_DRAFT,
     PATCH_SUPERSEDED,
+    MODEL_SOURCE_BUILTIN,
     AuditLog,
     Finding,
     Patch,
     Project,
-    ProviderSetting,
     SourceMatch,
     SourceVersion,
-    TokenUsage,
     utcnow,
 )
 from app.services.evidence import locate_finding_in_source
-from app.services.llm import LLMClient, LLMError, config_from_row, parse_json_object
+from app.services import points as points_service
+from app.services.llm import LLMClient, LLMError, parse_json_object
+from app.services.model_access import (
+    ModelAccessError,
+    ResolvedModel,
+    llm_for_user,
+    record_llm_usage,
+)
 from app.services.source_index import (
     detect_language,
     load_index,
@@ -113,12 +118,15 @@ class PatchBusy(PatchError):
     """并发名额已满，应与普通校验失败区分，映射为 429。"""
 
 
-def _llm_for_user(session: Session, user_id: str) -> LLMClient:
-    row = session.query(ProviderSetting).filter(ProviderSetting.owner_id == user_id).one_or_none()
-    client = LLMClient(config_from_row(row))
+def _llm_for_user(session: Session, user_id: str) -> Tuple[LLMClient, ResolvedModel]:
+    try:
+        resolved = llm_for_user(session, user_id)
+    except ModelAccessError as exc:
+        raise PatchError(str(exc))
+    client = LLMClient(resolved.config)
     if not client.ready:
         raise PatchError("尚未配置模型 API，无法生成候选补丁")
-    return client
+    return client, resolved
 
 
 def resolve_source_version(session: Session, finding: Finding, requested: Optional[str]) -> SourceVersion:
@@ -288,6 +296,7 @@ def _patch_user_prompt(
 def _pick_file_with_model(
     session: Session,
     client: LLMClient,
+    resolved: ResolvedModel,
     finding: Finding,
     user_id: str,
     entries: List[Dict[str, Any]],
@@ -317,16 +326,16 @@ def _pick_file_with_model(
         )
     except LLMError as exc:
         raise PatchError("模型定位源码失败：{}".format(exc))
-    session.add(
-        TokenUsage(
-            owner_id=user_id,
-            scan_id=finding.scan_id,
-            kind="patch",
-            model=result.model,
-            note=("补丁定位 · {}".format(finding.title))[:300],
-            tokens_in=result.tokens_in,
-            tokens_out=result.tokens_out,
-        )
+    record_llm_usage(
+        session,
+        user_id,
+        resolved,
+        result,
+        kind="patch",
+        note=("补丁定位 · {}".format(finding.title))[:300],
+        scan_id=finding.scan_id,
+        ref_id="patch:locate:{}:{}".format(finding.id, result.call_id),
+        commit=False,
     )
     session.commit()
     try:
@@ -369,7 +378,7 @@ def _generate_patch(
     if project is None or project.owner_id != user_id:
         raise PatchError("指定的源码版本不属于当前账号")
     root = Path(version.extracted_path)
-    client = _llm_for_user(session, user_id)
+    client, resolved = _llm_for_user(session, user_id)
 
     match = (
         session.query(SourceMatch)
@@ -404,7 +413,7 @@ def _generate_patch(
         context_note = "以下为问题附近带行号的片段（>> 标记问题行，问题位于 {}）".format(location)
     else:
         # 网页证据无法匹配源码片段时，让模型在整份源码中定位最相关的文件。
-        path = _pick_file_with_model(session, client, finding, user_id, entries, repo_block)
+        path = _pick_file_with_model(session, client, resolved, finding, user_id, entries, repo_block)
         try:
             full = read_file_slice(root, path, 1, 400)
         except SourceError as exc:
@@ -438,6 +447,12 @@ def _generate_patch(
 
     # 提交当前事务，模型等待期间释放数据库连接，避免慢响应把连接池占满。
     session.commit()
+    if (
+        resolved.source == MODEL_SOURCE_BUILTIN
+        and points_service.get_balance(session, user_id) <= 0
+    ):
+        session.commit()
+        raise PatchError("积分不足，已暂停内置模型调用，请先签到或切换到个人 API 后重试")
     result = client.chat(
         [
             {"role": "system", "content": REPAIR_SYSTEM_PROMPT},
@@ -445,18 +460,17 @@ def _generate_patch(
         ],
         json_mode=True,
     )
-    session.add(
-        TokenUsage(
-            owner_id=user_id,
-            scan_id=finding.scan_id,
-            kind="patch",
-            model=result.model,
-            note=("补丁生成 · {}".format(finding.title))[:300],
-            tokens_in=result.tokens_in,
-            tokens_out=result.tokens_out,
-        )
+    record_llm_usage(
+        session,
+        user_id,
+        resolved,
+        result,
+        kind="patch",
+        note=("补丁生成 · {}".format(finding.title))[:300],
+        scan_id=finding.scan_id,
+        ref_id="patch:repair:{}:{}".format(finding.id, result.call_id),
+        commit=True,
     )
-    session.commit()
     try:
         payload = parse_json_object(result.content)
     except ValueError:

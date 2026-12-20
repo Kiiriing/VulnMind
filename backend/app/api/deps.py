@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.db import session_dependency
 from app.core.security import decode_access_token
 from app.models import AuditLog, Finding, Patch, Project, Scan, SourceVersion, User
+from app.services.model_access import is_admin_user
 
 
 def get_db() -> Session:  # pragma: no cover - FastAPI dependency
@@ -30,11 +31,10 @@ def current_user(
     return user
 
 
-def get_project(session: Session, user: User, project_id: str) -> Project:
-    project = session.get(Project, project_id)
-    if project is None or project.owner_id != user.id:
-        raise HTTPException(status_code=404, detail="项目不存在")
-    return project
+def require_admin(user: User = Depends(current_user)) -> User:
+    if not is_admin_user(user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限")
+    return user
 
 
 def get_scan(session: Session, user: User, scan_id: str) -> Scan:

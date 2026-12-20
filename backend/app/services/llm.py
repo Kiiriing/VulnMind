@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -31,6 +32,8 @@ class LLMResult:
     tokens_in: int = 0
     tokens_out: int = 0
     model: str = ""
+    # 每次实际模型调用生成唯一回执标识，积分结算据此去重，避免重复扣分。
+    call_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class LLMClient:
@@ -93,7 +96,7 @@ class LLMClient:
             tokens_in=int(usage.get("prompt_tokens") or 0),
             tokens_out=int(usage.get("completion_tokens") or 0),
             model=data.get("model") or self.config.model,
-        )
+        )  # call_id 由 dataclass 默认工厂为每次调用生成
 
     def test_connection(self) -> Dict[str, Any]:
         result = self.chat(

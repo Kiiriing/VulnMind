@@ -4,7 +4,7 @@ import json
 import threading
 import time
 import traceback
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.core.db import get_session_factory, session_scope
 from app.models import (
     FINDING_OPEN,
+    MODEL_SOURCE_BUILTIN,
     SCAN_CANCELLED,
     SCAN_COMPLETED,
     SCAN_FAILED,
@@ -25,23 +26,21 @@ from app.models import (
     ScanEvent,
     ScanStep,
     SourceVersion,
-    TokenUsage,
     utcnow,
 )
-from app.services import source_index, web_audit
+from app.services import points as points_service, source_index, web_audit
+from app.services.model_access import ResolvedModel, record_llm_usage, resolve_model
 from app.services.evidence import (
     fingerprint,
     normalize_evidence,
     render_evidence,
-    search_source,
     verify_evidence,
 )
-from app.services.llm import LLMClient, LLMError, config_from_row, parse_json_object
+from app.services.llm import LLMClient, LLMError, parse_json_object
 from app.services.report import render_report
 from app.services.sandbox import sandbox
 from app.services.targets import TargetRejected
 from app.services.tools_registry import (
-    RISK_EXPLOIT,
     ToolArgError,
     ToolSpec,
     build_argv,
@@ -49,8 +48,6 @@ from app.services.tools_registry import (
     tools_for_mode,
     validate_args,
 )
-
-PROMPT_VERSION = "vh-agent-2026-11-v1"
 
 SYSTEM_PROMPT = """你是 VulnHunter AI 的自主安全审查代理，在隔离沙箱中代表已获授权的资产所有者工作。
 
@@ -107,7 +104,6 @@ class ScanRunner:
         self.tokens_out = 0
         self.model = ""
         self.steps_used = 0
-        self.findings_touched = 0
         self.finish_summary = ""
         self.finished = False
         self.source_root: Optional[Path] = None
@@ -115,6 +111,7 @@ class ScanRunner:
         self.snapshot: Optional[Dict[str, Any]] = None
         self.tools_run: List[str] = []
         self.llm: Optional[LLMClient] = None
+        self.resolved_model: Optional[ResolvedModel] = None
         self.exploitation = True
         self.scan: Optional[Scan] = None
         # 每次执行独立的围栏标识，写入前校验它仍是当前持有者，防止旧执行覆盖取消或新执行。
@@ -137,7 +134,19 @@ class ScanRunner:
             self._prepare_provider()
             self._build_baseline()
             if self.llm is not None and self.llm.ready:
-                self._agent_loop()
+                if (
+                    self.resolved_model is not None
+                    and self.resolved_model.source == MODEL_SOURCE_BUILTIN
+                    and points_service.get_balance(self.session, self.scan.created_by) <= 0
+                ):
+                    self.scan.stopped_reason = "积分不足，已暂停内置模型调用"
+                    self._emit(
+                        "warning",
+                        "积分不足，已暂停内置模型调用。请签到获取积分，或切换到个人 API 后重试",
+                        {"reason": "insufficient_points"},
+                    )
+                else:
+                    self._agent_loop()
             else:
                 self._emit("warning", "尚未配置模型 API，仅执行确定性检查", {})
                 self.scan.stopped_reason = "模型未配置，仅完成确定性检查"
@@ -238,11 +247,12 @@ class ScanRunner:
             .filter(ProviderSetting.owner_id == self.scan.created_by)
             .one_or_none()
         )
-        config = config_from_row(row)
         if row is not None:
             self.exploitation = bool(row.enable_exploitation) and self.exploitation
-        self.llm = LLMClient(config)
-        self._commit_scan_fields(model=config.model if config.api_key else "")
+        resolved = resolve_model(self.session, self.scan.created_by)
+        self.resolved_model = resolved
+        self.llm = LLMClient(resolved.config) if resolved.configured else None
+        self._commit_scan_fields(model=resolved.config.model if resolved.configured else "")
 
     def _build_baseline(self) -> None:
         if self.scan.mode == "web":
@@ -258,7 +268,7 @@ class ScanRunner:
         self._commit_scan_fields(progress=15)
         findings = web_audit.audit_snapshot(snapshot)
         for item in findings:
-            self._store_finding(item, origin="baseline")
+            self._store_finding(item)
         self._emit(
             "phase",
             "确定性检查完成：状态码 {}，记录 {} 条问题".format(snapshot.get("status_code"), len(findings)),
@@ -308,6 +318,16 @@ class ScanRunner:
                 self._emit("warning", stop_reason, {})
                 return
 
+            if (
+                self.resolved_model is not None
+                and self.resolved_model.source == MODEL_SOURCE_BUILTIN
+                and points_service.get_balance(self.session, self.scan.created_by) <= 0
+            ):
+                reason = "积分不足，已暂停内置模型调用"
+                self.scan.stopped_reason = reason
+                self._emit("warning", reason, {"reason": "insufficient_points"})
+                return
+
             self._set_stage("第 {} 步：模型规划".format(step), 15 + int(step / max_steps * 75))
             try:
                 result = self.llm.chat(messages, json_mode=True)
@@ -316,17 +336,19 @@ class ScanRunner:
             self.tokens_in += result.tokens_in
             self.tokens_out += result.tokens_out
             self.model = result.model or self.model
-            self.session.add(
-                TokenUsage(
-                    owner_id=self.scan.created_by,
-                    scan_id=self.scan.id,
+            if self.resolved_model is not None:
+                # 每次成功调用单独结算；内置模型按 Token 扣分，个人 API 仅记录用量。
+                record_llm_usage(
+                    self.session,
+                    self.scan.created_by,
+                    self.resolved_model,
+                    result,
                     kind="scan",
-                    model=result.model or self.model,
                     note="自主审查 · 第 {} 步模型规划".format(step),
-                    tokens_in=result.tokens_in,
-                    tokens_out=result.tokens_out,
+                    scan_id=self.scan.id,
+                    ref_id="scan:{}:{}:{}".format(self.scan.id, step, result.call_id),
+                    commit=False,
                 )
-            )
             self._commit_scan_fields(
                 model=self.model,
                 tokens_in=self.tokens_in,
@@ -359,7 +381,7 @@ class ScanRunner:
                 self.finish_summary = str(action.get("summary") or "").strip()
                 for item in action.get("findings") or []:
                     if isinstance(item, dict):
-                        self._store_finding(item, origin="agent")
+                        self._store_finding(item)
                 self._emit("phase", "模型判断审查可以结束", {"summary": self.finish_summary[:400]})
                 return
 
@@ -552,7 +574,6 @@ class ScanRunner:
         except (ToolArgError, TargetRejected) as exc:
             return "[{}] 参数校验失败：{}".format(spec.name, exc)
 
-        started = utcnow()
         self._emit("tool", "运行 {}：{}".format(spec.display_name, " ".join(argv)[:240]), {"tool": spec.name, "argv": argv})
         result = sandbox.run(
             spec.name,
@@ -610,7 +631,7 @@ class ScanRunner:
             self._store_snapshot(snapshot)
             findings = web_audit.audit_snapshot(snapshot)
             for item in findings:
-                self._store_finding(item, origin="baseline")
+                self._store_finding(item)
             titles = "、".join(item["title"] for item in findings[:8]) or "无"
             return "状态码 {}，记录 {} 条问题：{}".format(snapshot.get("status_code"), len(findings), titles)
 
@@ -677,8 +698,7 @@ class ScanRunner:
                     "location": args.get("location", ""),
                     "evidence": evidence,
                     "confidence": 0.7,
-                },
-                origin="agent",
+                }
             )
             self._emit(
                 "finding",
@@ -709,7 +729,7 @@ class ScanRunner:
         meta["headers"] = snapshot.get("headers") or {}
         self._commit_scan_fields(snapshot=meta)
 
-    def _store_finding(self, data: Dict[str, Any], origin: str) -> Tuple[Finding, bool]:
+    def _store_finding(self, data: Dict[str, Any]) -> Tuple[Finding, bool]:
         if not self._owned():
             raise ScanSuperseded()
         title = str(data.get("title") or "未命名问题").strip()[:280]
@@ -767,7 +787,6 @@ class ScanRunner:
         )
         self.session.add(finding)
         self.session.commit()
-        self.findings_touched += 1
         return finding, True
 
     def _finalize(self, error: Optional[str]) -> None:

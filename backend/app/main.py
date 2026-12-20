@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -10,10 +11,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, text
 
-from app.api import auth, findings, projects, scans, usage
+from app.api import account, admin, auth, feedback, findings, notifications, pet, points, projects, scans, usage
 from app.api import settings as settings_api
 from app.core.config import settings
-from app.core.db import init_db, session_scope
+from app.core.db import init_db, prewarm_pool, session_scope
 from app.core.security import hash_password
 from app.models import SCAN_QUEUED, Scan, User, utcnow
 from app.services.sandbox import sandbox
@@ -36,6 +37,7 @@ def _seed_admin() -> None:
 async def lifespan(app: FastAPI):
     init_db()
     _seed_admin()
+    prewarm_pool()
     stop_event = threading.Event()
     app.state.worker_stop = stop_event
     if settings.inline_worker:
@@ -43,8 +45,14 @@ async def lifespan(app: FastAPI):
     print("[vulnhunter] api ready, sandbox={}".format(sandbox.active_mode()), flush=True)
     if not sandbox.docker_available():
         print("[vulnhunter] docker not detected: tools fall back to local binaries", flush=True)
-    yield
-    stop_event.set()
+    try:
+        yield
+    except asyncio.CancelledError:
+        # uvicorn 在 Windows 收到退出信号并优雅关闭时会取消 lifespan 任务；
+        # 应用已完成收尾，这里抑制取消异常，避免被 Starlette 误报为 shutdown failed。
+        pass
+    finally:
+        stop_event.set()
 
 
 app = FastAPI(
@@ -69,6 +77,12 @@ app.include_router(scans.router)
 app.include_router(findings.router)
 app.include_router(settings_api.router)
 app.include_router(usage.router)
+app.include_router(account.router)
+app.include_router(points.router)
+app.include_router(pet.router)
+app.include_router(notifications.router)
+app.include_router(feedback.router)
+app.include_router(admin.router)
 
 
 @app.get("/api/health")

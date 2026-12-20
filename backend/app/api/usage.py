@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import threading
 from typing import Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -10,7 +11,10 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user, get_db
 from app.models import (
     Finding,
+    MODEL_SOURCE_BUILTIN,
+    MODEL_SOURCE_PERSONAL,
     Patch,
+    PointsLedger,
     Project,
     Scan,
     TokenUsage,
@@ -29,6 +33,62 @@ router = APIRouter(prefix="/api/usage", tags=["usage"])
 
 KIND_LABELS = {"scan": "审查", "patch": "补丁"}
 LOCAL_TZ = datetime.now().astimezone().tzinfo
+
+_SUMMARY_CACHE: Dict[str, Tuple[tuple, dict]] = {}
+_ACTIVITY_CACHE: Dict[str, Tuple[tuple, dict]] = {}
+_CACHE_LOCK = threading.Lock()
+_CACHE_LIMIT = 512
+
+
+def _usage_signature(session: Session, user: User) -> tuple:
+    """包含条数、时间边界与 Token 总量，历史记录原地修正也能触发失效。"""
+    row = (
+        session.query(
+            func.count(TokenUsage.id),
+            func.max(TokenUsage.created_at),
+            func.coalesce(func.sum(TokenUsage.tokens_in), 0),
+            func.coalesce(func.sum(TokenUsage.tokens_out), 0),
+            func.max(TokenUsage.id),
+        )
+        .filter(TokenUsage.owner_id == user.id)
+        .one()
+    )
+    return (
+        int(row[0] or 0),
+        row[1],
+        int(row[2] or 0),
+        int(row[3] or 0),
+        row[4],
+    )
+
+
+def _task_signature(session: Session, user: User) -> tuple:
+    row = (
+        session.query(func.count(Scan.id), func.max(Scan.finished_at))
+        .join(Project, Project.id == Scan.project_id)
+        .filter(
+            Project.owner_id == user.id,
+            Scan.started_at.isnot(None),
+            Scan.finished_at.isnot(None),
+        )
+        .one()
+    )
+    return (int(row[0] or 0), row[1])
+
+
+def _cache_get(cache: Dict[str, Tuple[tuple, dict]], key: str, signature: tuple) -> Optional[dict]:
+    with _CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is None or entry[0] != signature:
+            return None
+        return entry[1]
+
+
+def _cache_set(cache: Dict[str, Tuple[tuple, dict]], key: str, signature: tuple, payload: dict) -> None:
+    with _CACHE_LOCK:
+        if key not in cache and len(cache) >= _CACHE_LIMIT:
+            cache.pop(next(iter(cache)), None)
+        cache[key] = (signature, payload)
 
 
 def _local_today() -> date:
@@ -158,7 +218,88 @@ def _kind_label(kind: str) -> str:
     return KIND_LABELS.get(kind, "其他")
 
 
-def _record_out(row: TokenUsage) -> UsageRecordOut:
+def _resolve_usage_sources(
+    session: Session, owner_id: str, rows: List[TokenUsage]
+) -> Dict[str, Tuple[str, int]]:
+    """确定每条用量来自个人 API 还是内置模型；旧数据按积分流水匹配并回写。"""
+    resolved: Dict[str, Tuple[str, int]] = {}
+    pending: List[TokenUsage] = []
+    for row in rows:
+        if row.source in (MODEL_SOURCE_PERSONAL, MODEL_SOURCE_BUILTIN):
+            resolved[row.id] = (row.source, max(0, int(row.points_cost or 0)))
+        else:
+            pending.append(row)
+    if not pending:
+        return resolved
+    ledgers = (
+        session.query(PointsLedger)
+        .filter(
+            PointsLedger.owner_id == owner_id,
+            PointsLedger.reason == "builtin_usage",
+        )
+        .order_by(PointsLedger.created_at.asc())
+        .all()
+    )
+    used: set[int] = set()
+    pending.sort(key=lambda item: item.created_at or datetime.min)
+    for row in pending:
+        best_index: Optional[int] = None
+        best_diff: Optional[float] = None
+        for index, ledger in enumerate(ledgers):
+            if index in used:
+                continue
+            if (
+                (ledger.model or "") != (row.model or "")
+                or int(ledger.tokens_in or 0) != int(row.tokens_in or 0)
+                or int(ledger.tokens_out or 0) != int(row.tokens_out or 0)
+            ):
+                continue
+            diff = 0.0
+            if ledger.created_at and row.created_at:
+                diff = abs((ledger.created_at - row.created_at).total_seconds())
+            if best_diff is None or diff < best_diff:
+                best_diff = diff
+                best_index = index
+        if best_index is not None:
+            used.add(best_index)
+            ledger = ledgers[best_index]
+            source = MODEL_SOURCE_BUILTIN
+            points = abs(int(ledger.delta or 0))
+        else:
+            source = MODEL_SOURCE_PERSONAL
+            points = 0
+        row.source = source
+        row.points_cost = points
+        resolved[row.id] = (source, points)
+    return resolved
+
+
+def _project_map(
+    session: Session, user: User, rows: List[TokenUsage]
+) -> Dict[str, Tuple[str, str, str]]:
+    scan_ids = {row.scan_id for row in rows if row.scan_id}
+    if not scan_ids:
+        return {}
+    records = (
+        session.query(Scan.id, Project.id, Project.name, Scan.objective)
+        .join(Project, Project.id == Scan.project_id)
+        .filter(Project.owner_id == user.id, Scan.id.in_(scan_ids))
+        .all()
+    )
+    return {
+        scan_id: (project_id, name or "", objective or "")
+        for scan_id, project_id, name, objective in records
+    }
+
+
+def _record_out(
+    row: TokenUsage,
+    project_id: Optional[str],
+    project_name: str,
+    objective: str,
+    source: str,
+    points_cost: int,
+) -> UsageRecordOut:
     return UsageRecordOut(
         id=row.id,
         created_at=row.created_at,
@@ -169,6 +310,12 @@ def _record_out(row: TokenUsage) -> UsageRecordOut:
         tokens_in=int(row.tokens_in or 0),
         tokens_out=int(row.tokens_out or 0),
         tokens_total=int(row.tokens_in or 0) + int(row.tokens_out or 0),
+        scan_id=row.scan_id,
+        project_id=project_id,
+        project_name=project_name,
+        objective=objective,
+        source=source,
+        points_cost=points_cost,
     )
 
 
@@ -201,12 +348,18 @@ def usage_summary(
     session: Session = Depends(get_db), user: User = Depends(current_user)
 ) -> UsageSummaryOut:
     _ensure_backfill(session, user)
+    today = _local_today()
+    signature = (today.isoformat(), _usage_signature(session, user), _task_signature(session, user))
+    cached = _cache_get(_SUMMARY_CACHE, user.id, signature)
+    if cached is not None:
+        return UsageSummaryOut.model_validate(cached)
     rows = (
         session.query(
             TokenUsage.created_at,
             TokenUsage.tokens_in,
             TokenUsage.tokens_out,
             TokenUsage.kind,
+            TokenUsage.model,
         )
         .filter(TokenUsage.owner_id == user.id)
         .all()
@@ -216,14 +369,18 @@ def usage_summary(
     tokens_out = 0
     scan_calls = 0
     patch_calls = 0
+    model_counts: Dict[str, int] = {}
     daily: Dict[date, int] = {}
     recent_calls: Dict[date, int] = {}
     calls_7d = 0
     recent_start = _local_today() - timedelta(days=6)
-    for created_at, item_in, item_out, kind in rows:
+    for created_at, item_in, item_out, kind, model in rows:
         amount = int(item_in or 0) + int(item_out or 0)
         tokens_in += int(item_in or 0)
         tokens_out += int(item_out or 0)
+        model_name = (model or "").strip()
+        if model_name:
+            model_counts[model_name] = model_counts.get(model_name, 0) + 1
         if kind == "scan":
             scan_calls += 1
         elif kind == "patch":
@@ -268,11 +425,23 @@ def usage_summary(
     longest_streak, current_streak = _streaks(
         [day for day, amount in daily.items() if amount > 0]
     )
-    return UsageSummaryOut(
+    favorite_model = None
+    favorite_model_calls = 0
+    for model_name, count in model_counts.items():
+        if count > favorite_model_calls or (
+            count == favorite_model_calls
+            and favorite_model is not None
+            and model_name < favorite_model
+        ):
+            favorite_model = model_name
+            favorite_model_calls = count
+    result = UsageSummaryOut(
         total_tokens=tokens_in + tokens_out,
         tokens_in=tokens_in,
         tokens_out=tokens_out,
         calls=len(rows),
+        favorite_model=favorite_model,
+        favorite_model_calls=favorite_model_calls,
         scan_calls=scan_calls,
         patch_calls=patch_calls,
         calls_7d=calls_7d,
@@ -283,6 +452,15 @@ def usage_summary(
         longest_streak_days=longest_streak,
         current_streak_days=current_streak,
     )
+    # 计算期间若发生写入或任务状态变化，放弃发布旧结果，下一次请求重新计算。
+    current_signature = (
+        today.isoformat(),
+        _usage_signature(session, user),
+        _task_signature(session, user),
+    )
+    if current_signature == signature:
+        _cache_set(_SUMMARY_CACHE, user.id, signature, result.model_dump(mode="json"))
+    return result
 
 
 @router.get("/activity", response_model=UsageActivityOut)
@@ -293,6 +471,11 @@ def usage_activity(
 ) -> UsageActivityOut:
     _ensure_backfill(session, user)
     today = _local_today()
+    signature = (today.isoformat(), _usage_signature(session, user))
+    cache_key = "{}:{}".format(user.id, days)
+    cached = _cache_get(_ACTIVITY_CACHE, cache_key, signature)
+    if cached is not None:
+        return UsageActivityOut.model_validate(cached)
     start_date = today - timedelta(days=days - 1)
     rows = (
         session.query(TokenUsage.created_at, TokenUsage.tokens_in, TokenUsage.tokens_out)
@@ -314,7 +497,10 @@ def usage_activity(
     while cursor <= today:
         points.append(UsageDayOut(date=cursor.isoformat(), tokens=totals.get(cursor, 0)))
         cursor += timedelta(days=1)
-    return UsageActivityOut(start=start_date.isoformat(), end=today.isoformat(), days=points)
+    result = UsageActivityOut(start=start_date.isoformat(), end=today.isoformat(), days=points)
+    if (today.isoformat(), _usage_signature(session, user)) == signature:
+        _cache_set(_ACTIVITY_CACHE, cache_key, signature, result.model_dump(mode="json"))
+    return result
 
 
 @router.get("/records", response_model=UsageRecordsOut)
@@ -336,10 +522,17 @@ def usage_records(
         or 0
     )
     rows = query.order_by(TokenUsage.created_at.desc()).limit(limit).all()
+    sources = _resolve_usage_sources(session, user.id, rows)
+    projects = _project_map(session, user, rows)
+    items = []
+    for row in rows:
+        source, points = sources[row.id]
+        project_id, project_name, objective = projects.get(row.scan_id or "", (None, "", ""))
+        items.append(_record_out(row, project_id, project_name, objective, source, points))
     return UsageRecordsOut(
         total=int(total),
         total_tokens=int(total_tokens),
-        items=[_record_out(row) for row in rows],
+        items=items,
     )
 
 
@@ -359,8 +552,16 @@ def export_usage(
     _ensure_backfill(session, user)
     query, _, _ = _filtered_query(session, user, range_key, start, end)
     rows = query.order_by(TokenUsage.created_at.desc()).limit(5000).all()
-    lines = ["时间,使用记录,模型名称,Token 消耗"]
+    sources = _resolve_usage_sources(session, user.id, rows)
+    projects = _project_map(session, user, rows)
+    lines = ["时间,项目名称,模型名称,Token 消耗,积分消耗"]
     for row in rows:
+        source, points = sources[row.id]
+        _, project_name, objective = projects.get(row.scan_id or "", (None, "", ""))
+        tokens_value = "-" if source == MODEL_SOURCE_BUILTIN else str(
+            int(row.tokens_in or 0) + int(row.tokens_out or 0)
+        )
+        points_value = f"{points:.2f}" if source == MODEL_SOURCE_BUILTIN else "-"
         lines.append(
             ",".join(
                 [
@@ -369,9 +570,10 @@ def export_usage(
                         .astimezone(LOCAL_TZ)
                         .strftime("%Y-%m-%d %H:%M")
                     ),
-                    _csv_cell("{} - {}".format(_kind_label(row.kind), row.note or "")),
+                    _csv_cell(objective or project_name or "-"),
                     _csv_cell(row.model or ""),
-                    str(int(row.tokens_in or 0) + int(row.tokens_out or 0)),
+                    tokens_value,
+                    points_value,
                 ]
             )
         )

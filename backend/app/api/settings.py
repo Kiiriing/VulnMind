@@ -11,11 +11,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import audit, current_user, get_db
 from app.core.config import settings
 from app.core.security import decrypt_secret, encrypt_secret, mask_secret
-from app.models import Finding, Patch, Project, ProviderSetting, Scan, SourceVersion, User
+from app.models import Finding, Patch, Project, ProviderSetting, Scan, SourceVersion, User, utcnow
 from app.schemas import OverviewOut, ProviderSettingsIn, ProviderSettingsOut, ToolOut
 from app.services.llm import LLMClient, LLMError, config_from_row
+from app.services.model_access import ensure_preference, resolve_model
 from app.services.sandbox import sandbox
-from app.services.tools_registry import TOOLS, tools_for_mode
+from app.services.tools_registry import tools_for_mode
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -82,6 +83,14 @@ def update_provider(
     if payload.api_key is not None and payload.api_key.strip():
         row.api_key_enc = encrypt_secret(payload.api_key.strip())
     audit(session, user, "settings.provider", row.id, {"model": row.model, "base_url": row.base_url})
+    session.add(row)
+    session.flush()
+    pref = ensure_preference(session, user.id)
+    if row.api_key_enc and row.model and row.base_url:
+        # 保存有效的个人配置后默认切到个人 API，保持原有老用户使用习惯。
+        pref.model_source = "personal"
+        pref.updated_at = utcnow()
+        session.add(pref)
     session.commit()
     return _serialize(row)
 
@@ -98,6 +107,12 @@ def delete_provider(
     if row is not None:
         audit(session, user, "settings.provider.delete", row.id, {"model": row.model})
         session.delete(row)
+        pref = ensure_preference(session, user.id)
+        if pref.model_source == "personal":
+            # 删除个人配置后回退到内置模型来源，避免来源悬空。
+            pref.model_source = "builtin"
+            pref.updated_at = utcnow()
+            session.add(pref)
         session.commit()
     return Response(status_code=204)
 
@@ -197,9 +212,7 @@ def overview(
             .scalar()
             or 0
         )
-    provider = (
-        session.query(ProviderSetting).filter(ProviderSetting.owner_id == user.id).one_or_none()
-    )
+    resolved = resolve_model(session, user.id)
     result = OverviewOut(
         scans=int(scans),
         findings_open=int(findings_open),
@@ -210,7 +223,7 @@ def overview(
         critical_high=int(critical_high),
         sandbox_mode=sandbox.active_mode(),
         sandbox_ready=bool(sandbox.status().get("ready")),
-        model_configured=bool(provider and decrypt_secret(provider.api_key_enc)),
+        model_configured=bool(resolved.configured),
     )
     with _overview_lock:
         _overview_cache[user.id] = (time.monotonic(), result)

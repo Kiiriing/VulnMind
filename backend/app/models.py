@@ -18,9 +18,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-SEVERITIES = ("critical", "high", "medium", "low", "info")
-SEVERITY_WEIGHT = {"critical": 5, "high": 4, "medium": 3, "low": 2, "info": 1}
-
 SCAN_QUEUED = "queued"
 SCAN_RUNNING = "running"
 SCAN_COMPLETED = "completed"
@@ -35,6 +32,24 @@ PATCH_DRAFT = "draft"
 PATCH_ACCEPTED = "accepted"
 PATCH_DISCARDED = "discarded"
 PATCH_SUPERSEDED = "superseded"
+
+TIER_FREE = "free"
+TIER_PLUS = "plus"
+TIER_PRO = "pro"
+TIER_ORDER = {TIER_FREE: 0, TIER_PLUS: 1, TIER_PRO: 2}
+TIER_LABELS = {TIER_FREE: "免费", TIER_PLUS: "Plus", TIER_PRO: "Pro"}
+
+MODEL_SOURCE_PERSONAL = "personal"
+MODEL_SOURCE_BUILTIN = "builtin"
+
+ANNOUNCEMENT_DRAFT = "draft"
+ANNOUNCEMENT_PUBLISHED = "published"
+ANNOUNCEMENT_WITHDRAWN = "withdrawn"
+
+FEEDBACK_PENDING = "pending"
+FEEDBACK_IN_PROGRESS = "in_progress"
+FEEDBACK_RESOLVED = "resolved"
+FEEDBACK_STATUSES = (FEEDBACK_PENDING, FEEDBACK_IN_PROGRESS, FEEDBACK_RESOLVED)
 
 
 def new_id() -> str:
@@ -55,6 +70,8 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120), default="")
+    # 头像以 data URL 形式存储（前端压缩到 256×256），空字符串表示使用字标头像。
+    avatar: Mapped[str] = mapped_column(Text, default="")
     password_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
@@ -251,6 +268,8 @@ class TokenUsage(Base):
     note: Mapped[str] = mapped_column(String(300), default="")
     tokens_in: Mapped[int] = mapped_column(Integer, default=0)
     tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    source: Mapped[str] = mapped_column(String(20), default="")
+    points_cost: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
@@ -281,4 +300,188 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(80))
     target: Mapped[str] = mapped_column(String(120), default="")
     detail: Mapped[Dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), unique=True, index=True)
+    language: Mapped[str] = mapped_column(String(10), default="zh")
+    theme: Mapped[str] = mapped_column(String(10), default="")
+    pet_visible: Mapped[bool] = mapped_column(Boolean, default=True)
+    pet_interactive: Mapped[bool] = mapped_column(Boolean, default=True)
+    reduce_motion: Mapped[bool] = mapped_column(Boolean, default=False)
+    restore_last_page: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_system: Mapped[bool] = mapped_column(Boolean, default=True)
+    notify_feedback: Mapped[bool] = mapped_column(Boolean, default=True)
+    member_tier: Mapped[str] = mapped_column(String(10), default=TIER_FREE)
+    model_source: Mapped[str] = mapped_column(String(20), default="")
+    builtin_model_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PointsAccount(Base):
+    __tablename__ = "points_accounts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), unique=True, index=True)
+    balance: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PointsLedger(Base):
+    __tablename__ = "points_ledger"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "ref_id", name="uq_points_ledger_ref"),
+        Index("ix_points_ledger_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    delta: Mapped[int] = mapped_column(Integer, default=0)
+    balance_after: Mapped[int] = mapped_column(Integer, default=0)
+    reason: Mapped[str] = mapped_column(String(30), default="builtin_usage")
+    ref_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    model: Mapped[str] = mapped_column(String(200), default="")
+    note: Mapped[str] = mapped_column(String(300), default="")
+    tokens_in: Mapped[int] = mapped_column(Integer, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class PointsGrant(Base):
+    """积分发放批次：记录来源、到账与过期时间，以及剩余可用积分。"""
+
+    __tablename__ = "points_grants"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "ref_id", name="uq_points_grants_ref"),
+        Index("ix_points_grants_owner_expires", "owner_id", "expires_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(30), default="checkin")
+    amount: Mapped[int] = mapped_column(Integer, default=0)
+    remaining: Mapped[int] = mapped_column(Integer, default=0)
+    ref_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    granted_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    expired_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class CheckIn(Base):
+    __tablename__ = "check_ins"
+    __table_args__ = (UniqueConstraint("owner_id", "checkin_date", name="uq_checkin_owner_date"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    checkin_date: Mapped[str] = mapped_column(String(10))
+    points: Mapped[int] = mapped_column(Integer, default=10)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PetProfile(Base):
+    """用户宠物档案：昵称、专属偏好、当前装扮与配置版本。"""
+
+    __tablename__ = "pet_profiles"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), unique=True, index=True)
+    nickname: Mapped[str] = mapped_column(String(60), default="Pip")
+    speech_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    message_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    rest_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    roam_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    equipment: Mapped[Dict[str, str]] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PetInteraction(Base):
+    """宠物主动互动记录：支持事件幂等、每日额度与审计。"""
+
+    __tablename__ = "pet_interactions"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "event_id", name="uq_pet_interactions_event"),
+        Index("ix_pet_interactions_owner_day_action", "owner_id", "reward_day", "action"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    event_id: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(12), default="pet")
+    reward_day: Mapped[str] = mapped_column(String(10))
+    base_delta: Mapped[int] = mapped_column(Integer, default=0)
+    first_delta: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PlatformModel(Base):
+    __tablename__ = "platform_models"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    display_name: Mapped[str] = mapped_column(String(120))
+    model_id: Mapped[str] = mapped_column(String(200))
+    base_url: Mapped[str] = mapped_column(String(500), default="https://api.openai.com/v1")
+    api_key_enc: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    min_tier: Mapped[str] = mapped_column(String(10), default=TIER_FREE)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    points_per_1k: Mapped[float] = mapped_column(Float, default=1)
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class Announcement(Base):
+    __tablename__ = "announcements"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default=ANNOUNCEMENT_DRAFT, index=True)
+    created_by: Mapped[str] = mapped_column(String(32), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    published_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class AnnouncementRead(Base):
+    __tablename__ = "announcement_reads"
+    __table_args__ = (UniqueConstraint("announcement_id", "owner_id", name="uq_announcement_read"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    announcement_id: Mapped[str] = mapped_column(String(32), ForeignKey("announcements.id"), index=True)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    read_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Feedback(Base):
+    __tablename__ = "feedbacks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    owner_id: Mapped[str] = mapped_column(String(32), ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(30), default="bug")
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text, default="")
+    page_path: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(20), default=FEEDBACK_PENDING, index=True)
+    owner_unread: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class FeedbackReply(Base):
+    __tablename__ = "feedback_replies"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    feedback_id: Mapped[str] = mapped_column(String(32), ForeignKey("feedbacks.id"), index=True)
+    author_id: Mapped[str] = mapped_column(String(32), default="")
+    author_role: Mapped[str] = mapped_column(String(10), default="admin")
+    body: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
