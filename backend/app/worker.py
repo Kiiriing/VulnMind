@@ -33,6 +33,62 @@ _requeue_lock = threading.Lock()
 _last_requeue = 0.0
 _REQUEUE_INTERVAL_SECONDS = 10.0
 
+# 数据库重启/恢复期间 Worker 退避重试，合并重复告警，避免多线程刷屏与连接风暴。
+_CLAIM_RETRY_INITIAL_SECONDS = 2.0
+_CLAIM_RETRY_MAX_SECONDS = 10.0
+_CLAIM_ERROR_LOG_INTERVAL_SECONDS = 30.0
+_claim_error_lock = threading.Lock()
+_claim_error_state: Dict[str, Any] = {
+    "failing": False,
+    "since": 0.0,
+    "last_log": 0.0,
+    "suppressed": 0,
+}
+
+
+def _error_summary(exc: Exception) -> str:
+    """将多行数据库异常压缩为单行，避免重试日志被堆栈说明淹没。"""
+    text = " ".join(str(exc).split())
+    return text[:500] if len(text) > 500 else text
+
+
+def _report_claim_failure(exc: Exception) -> None:
+    now = time.monotonic()
+    message = _error_summary(exc) or exc.__class__.__name__
+    with _claim_error_lock:
+        state = _claim_error_state
+        if not state["failing"]:
+            state.update(failing=True, since=now, last_log=now, suppressed=0)
+            logger.warning("数据库暂时不可用，Worker 将退避重试：%s", message)
+            return
+        state["suppressed"] += 1
+        if now - float(state["last_log"]) >= _CLAIM_ERROR_LOG_INTERVAL_SECONDS:
+            elapsed = now - float(state["since"])
+            suppressed = int(state["suppressed"])
+            state["last_log"] = now
+            state["suppressed"] = 0
+            logger.warning(
+                "数据库仍不可用，已持续 %.0f 秒，期间合并 %d 次重试失败：%s",
+                elapsed,
+                suppressed,
+                message,
+            )
+
+
+def _report_claim_recovered() -> None:
+    with _claim_error_lock:
+        state = _claim_error_state
+        if not state["failing"]:
+            return
+        elapsed = time.monotonic() - float(state["since"])
+        suppressed = int(state["suppressed"])
+        state.update(failing=False, since=0.0, last_log=0.0, suppressed=0)
+        logger.info(
+            "数据库连接已恢复，中断 %.0f 秒（期间合并 %d 次重试失败）",
+            elapsed,
+            suppressed,
+        )
+
 
 def worker_id() -> str:
     return "{}:{}:{}".format(socket.gethostname(), os.getpid(), threading.get_ident())
@@ -164,15 +220,19 @@ def claim_next(session, worker: str) -> Optional[str]:
 
 def worker_loop(stop_event: threading.Event, worker: Optional[str] = None) -> None:
     name = worker or worker_id()
+    retry_delay = _CLAIM_RETRY_INITIAL_SECONDS
     while not stop_event.is_set():
         claimed = None
         try:
             with session_scope() as session:
                 claimed = claim_next(session, name)
         except Exception as exc:
-            logger.warning("领取任务失败：%s", exc)
-            stop_event.wait(2)
+            _report_claim_failure(exc)
+            stop_event.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, _CLAIM_RETRY_MAX_SECONDS)
             continue
+        _report_claim_recovered()
+        retry_delay = _CLAIM_RETRY_INITIAL_SECONDS
         if not claimed:
             stop_event.wait(settings.worker_poll_seconds)
             continue
@@ -181,22 +241,26 @@ def worker_loop(stop_event: threading.Event, worker: Optional[str] = None) -> No
             run_scan(claimed, name)
         except Exception as exc:  # pragma: no cover - defensive
             logger.exception("审查任务执行异常：scan=%s", claimed)
-            with session_scope() as session:
-                scan = session.get(Scan, claimed)
-                if scan is not None and scan.status not in ("completed", "failed", "cancelled"):
-                    scan.status = SCAN_FAILED
-                    scan.error = "Worker 异常：{}".format(exc)
-                    scan.stage = "已停止"
-                    scan.finished_at = utcnow()
-                    session.add(
-                        ScanEvent(
-                            scan_id=scan.id,
-                            seq=_next_seq(session, scan.id),
-                            kind="error",
-                            message=scan.error,
-                            payload={},
+            try:
+                with session_scope() as session:
+                    scan = session.get(Scan, claimed)
+                    if scan is not None and scan.status not in ("completed", "failed", "cancelled"):
+                        scan.status = SCAN_FAILED
+                        scan.error = "Worker 异常：{}".format(exc)
+                        scan.stage = "已停止"
+                        scan.finished_at = utcnow()
+                        session.add(
+                            ScanEvent(
+                                scan_id=scan.id,
+                                seq=_next_seq(session, scan.id),
+                                kind="error",
+                                message=scan.error,
+                                payload={},
+                            )
                         )
-                    )
+            except Exception:
+                # 数据库仍不可用时不能再次抛出，否则消费线程退出、健康检查永久降级。
+                logger.exception("记录任务失败状态时数据库仍不可用：scan=%s", claimed)
 
 
 def run_workers(stop_event: threading.Event, count: Optional[int] = None) -> None:

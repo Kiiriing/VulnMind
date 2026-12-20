@@ -71,10 +71,17 @@ def session_scope() -> Iterator[Session]:
         yield session
         session.commit()
     except Exception:
-        session.rollback()
+        try:
+            session.rollback()
+        except Exception:
+            # 数据库重启时连接可能已断开，回滚失败不能掩盖原始业务异常。
+            logger.debug("数据库回滚失败（连接可能已断开）", exc_info=True)
         raise
     finally:
-        session.close()
+        try:
+            session.close()
+        except Exception:
+            logger.debug("数据库会话关闭失败", exc_info=True)
 
 
 def prewarm_pool() -> None:
