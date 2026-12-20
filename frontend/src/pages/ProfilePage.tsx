@@ -375,18 +375,19 @@ export default function ProfilePage() {
     setRange("custom");
   }
 
-  async function handleExport() {
+  async function handleExport(reconcile = false) {
     if (customRangeInvalid) return;
     setExporting(true);
     try {
       const stamp = new Date().toISOString().slice(0, 10);
+      const params = {
+        range,
+        start: range === "custom" ? customStart : undefined,
+        end: range === "custom" ? customEnd : undefined,
+      };
       await downloadWithAuth(
-        api.usage.exportUrl({
-          range,
-          start: range === "custom" ? customStart : undefined,
-          end: range === "custom" ? customEnd : undefined,
-        }),
-        `token-usage-${stamp}.csv`,
+        reconcile ? api.usage.reconcileExportUrl(params) : api.usage.exportUrl(params),
+        `${reconcile ? "token-usage-reconcile" : "token-usage"}-${stamp}.csv`,
       );
     } catch (error) {
       toast.push((error as Error).message || t("profile.toast.export_failed"), "error");
@@ -811,15 +812,24 @@ export default function ProfilePage() {
             <>
               <span className="usage-count">
                 {records.data && !customRangeInvalid
-                  ? t("profile.records.count", {
-                      count: records.data.total,
+                  ? t("profile.records.period_count", {
+                      total: formatNumber(records.data.total, language),
+                      shown: formatNumber(records.data.returned ?? records.data.items.length, language),
                       tokens: formatTokens(records.data.total_tokens, language),
                     })
                   : ""}
               </span>
               <button
                 className="btn btn-sm"
-                onClick={handleExport}
+                onClick={() => void handleExport(true)}
+                disabled={exporting || customRangeInvalid}
+                title={customRangeInvalid ? t("profile.records.date_range_invalid") : undefined}
+              >
+                {t("profile.records.export_reconcile")}
+              </button>
+              <button
+                className="btn btn-sm"
+                onClick={() => void handleExport(false)}
                 disabled={exporting || customRangeInvalid}
                 title={customRangeInvalid ? t("profile.records.date_range_invalid") : undefined}
               >
@@ -870,6 +880,14 @@ export default function ProfilePage() {
                 <span className="spinner" /> {t("profile.records.loading")}
               </div>
             ) : records.data && records.data.items.length ? (
+              <>
+              {records.data.has_more ? (
+                <div className="usage-detail-note">
+                  {t("profile.records.loaded_subtotal_hint", {
+                    shown: formatNumber(records.data.returned ?? records.data.items.length, language),
+                  })}
+                </div>
+              ) : null}
               <table className="data-table usage-table">
                 <colgroup>
                   <col style={{ width: "162px" }} />
@@ -975,6 +993,15 @@ export default function ProfilePage() {
                                     <span className="usage-child-note cell-clip" title={projectName}>
                                       {projectName}
                                     </span>
+                                    {item.source_origin && item.source_origin !== "recorded" ? (
+                                      <span className="usage-child-note">
+                                        {t(
+                                          item.source_origin === "inferred"
+                                            ? "profile.records.source_inferred"
+                                            : "profile.records.source_unknown",
+                                        )}
+                                      </span>
+                                    ) : null}
                                   </td>
                                   <td data-label={t("profile.records.project")}>
                                     <span className="cell-clip muted" title={question}>
@@ -1005,6 +1032,7 @@ export default function ProfilePage() {
                   })}
                 </tbody>
               </table>
+              </>
             ) : (
               <EmptyState
                 title={t("profile.records.empty_title")}

@@ -36,8 +36,23 @@ RUN for pkg in nuclei commix exploitdb gitleaks trivy bandit dalfox metasploit-f
 RUN pip install --no-cache-dir --break-system-packages --ignore-installed \
         -i "$PYPI_INDEX" semgrep zaproxy
 
-# ProjectDiscovery httpx is packaged as httpx-toolkit on Kali.
-RUN if [ -x /usr/bin/httpx-toolkit ]; then ln -sf /usr/bin/httpx-toolkit /usr/local/bin/httpx; fi
+# 补齐 subfinder 与 Kali 上的 ProjectDiscovery httpx（包名 httpx-toolkit），
+# 单独一层安装以复用已有镜像缓存，并强制覆盖同名的 Python httpx CLI。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends subfinder httpx-toolkit tar \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -sf /usr/bin/httpx-toolkit /usr/local/bin/httpx \
+    && test -x /usr/local/bin/httpx \
+    && test -x /usr/bin/subfinder
+
+# nuclei 默认在 $HOME 查找模板，而运行时 HOME=/tmp 且 /tmp 被挂载为 tmpfs；显式安装到固定目录。
+RUN mkdir -p /opt/vulnhunter/nuclei-templates \
+    && if [ -d /usr/share/nuclei-templates ]; then cp -a /usr/share/nuclei-templates/. /opt/vulnhunter/nuclei-templates/; fi \
+    && if [ -z "$(ls -A /opt/vulnhunter/nuclei-templates)" ]; then \
+        curl -fsSL "${GH_PROXY}https://github.com/projectdiscovery/nuclei-templates/archive/refs/heads/main.tar.gz" \
+        | tar -xz --strip-components=1 -C /opt/vulnhunter/nuclei-templates; \
+    fi \
+    && test -n "$(ls -A /opt/vulnhunter/nuclei-templates)"
 
 # 新版 Kali 的 testssl.sh 包可执行名为 testssl，补一个别名
 RUN if [ -x /usr/bin/testssl ]; then ln -sf /usr/bin/testssl /usr/local/bin/testssl.sh; fi

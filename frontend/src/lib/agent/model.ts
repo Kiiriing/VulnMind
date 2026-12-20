@@ -112,8 +112,48 @@ export interface ToolStats {
 }
 
 const RUNNING_STATUS = new Set(["running", "pending", "queued", "in_progress"]);
-const FAILED_STATUS = new Set(["failed", "error", "timeout", "unavailable", "cancelled"]);
+const FAILED_STATUS = new Set([
+  "failed",
+  "error",
+  "timeout",
+  "unavailable",
+  "invalid_arguments",
+  "rejected",
+]);
 const DONE_STATUS = new Set(["completed", "done", "success", "succeeded"]);
+const CANCELLED_STATUS = new Set(["cancelled", "canceled"]);
+const INDETERMINATE_STATUS = new Set(["indeterminate", "inconclusive"]);
+
+export type StepDisplayState =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "timeout"
+  | "cancelled"
+  | "unavailable"
+  | "invalid_arguments"
+  | "indeterminate"
+  | "pending";
+
+export function normalizeStepState(step: Pick<ScanStep, "status" | "exit_code">): StepDisplayState {
+  const status = (step.status ?? "").trim().toLowerCase();
+  if (status === "queued" || status === "pending" && step.exit_code === null) {
+    if (status === "queued") return "queued";
+  }
+  if (status === "running" || status === "in_progress") return "running";
+  if (CANCELLED_STATUS.has(status)) return "cancelled";
+  if (INDETERMINATE_STATUS.has(status)) return "indeterminate";
+  if (status === "invalid_arguments" || status === "rejected") return "invalid_arguments";
+  if (status === "unavailable") return "unavailable";
+  if (status === "timeout") return "timeout";
+  if (status === "failed" || status === "error") return "failed";
+  if (DONE_STATUS.has(status)) {
+    return typeof step.exit_code === "number" && step.exit_code !== 0 ? "failed" : "completed";
+  }
+  if (typeof step.exit_code === "number" && step.exit_code !== 0) return "failed";
+  return "pending";
+}
 
 export function buildToolStats(
   steps: ScanStep[] | undefined | null,
@@ -140,10 +180,11 @@ export function buildToolStats(
     let unknown = false;
     for (const item of items) {
       const status = (item.status ?? "").trim().toLowerCase();
-      if (RUNNING_STATUS.has(status)) running = true;
-      else if (FAILED_STATUS.has(status) || (typeof item.exit_code === "number" && item.exit_code !== 0 && status !== ""))
+      const state = normalizeStepState(item);
+      if (state === "running" || state === "queued" || RUNNING_STATUS.has(status)) running = true;
+      else if (state === "failed" || state === "timeout" || state === "unavailable" || state === "invalid_arguments")
         failed += 1;
-      else if (!DONE_STATUS.has(status)) unknown = true;
+      else if (state !== "completed") unknown = true;
     }
     const status: ToolStatus = running
       ? "running"

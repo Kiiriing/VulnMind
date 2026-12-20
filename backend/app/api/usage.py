@@ -220,13 +220,13 @@ def _kind_label(kind: str) -> str:
 
 def _resolve_usage_sources(
     session: Session, owner_id: str, rows: List[TokenUsage]
-) -> Dict[str, Tuple[str, int]]:
-    """确定每条用量来自个人 API 还是内置模型；旧数据按积分流水匹配并回写。"""
-    resolved: Dict[str, Tuple[str, int]] = {}
+) -> Dict[str, Tuple[str, int, str]]:
+    """确定每条用量来自个人 API/内置模型，并记录来源是原始登记、历史推断还是未确认。"""
+    resolved: Dict[str, Tuple[str, int, str]] = {}
     pending: List[TokenUsage] = []
     for row in rows:
         if row.source in (MODEL_SOURCE_PERSONAL, MODEL_SOURCE_BUILTIN):
-            resolved[row.id] = (row.source, max(0, int(row.points_cost or 0)))
+            resolved[row.id] = (row.source, max(0, int(row.points_cost or 0)), "recorded")
         else:
             pending.append(row)
     if not pending:
@@ -265,12 +265,12 @@ def _resolve_usage_sources(
             ledger = ledgers[best_index]
             source = MODEL_SOURCE_BUILTIN
             points = abs(int(ledger.delta or 0))
+            origin = "inferred"
         else:
             source = MODEL_SOURCE_PERSONAL
             points = 0
-        row.source = source
-        row.points_cost = points
-        resolved[row.id] = (source, points)
+            origin = "unknown"
+        resolved[row.id] = (source, points, origin)
     return resolved
 
 
@@ -299,7 +299,9 @@ def _record_out(
     objective: str,
     source: str,
     points_cost: int,
+    origin: str = "recorded",
 ) -> UsageRecordOut:
+    metering_status = "registered" if origin == "recorded" else "pending"
     return UsageRecordOut(
         id=row.id,
         created_at=row.created_at,
@@ -316,6 +318,9 @@ def _record_out(
         objective=objective,
         source=source,
         points_cost=points_cost,
+        source_origin=origin,
+        metering_status=metering_status,
+        operation_type="",
     )
 
 
@@ -513,26 +518,43 @@ def usage_records(
     user: User = Depends(current_user),
 ) -> UsageRecordsOut:
     _ensure_backfill(session, user)
-    query, _, _ = _filtered_query(session, user, range_key, start, end)
-    total = query.count()
-    total_tokens = (
-        query.with_entities(
-            func.coalesce(func.sum(TokenUsage.tokens_in + TokenUsage.tokens_out), 0)
-        ).scalar()
-        or 0
-    )
-    rows = query.order_by(TokenUsage.created_at.desc()).limit(limit).all()
+    query, start_date, end_date = _filtered_query(session, user, range_key, start, end)
+    total = int(query.count())
+    token_totals = query.with_entities(
+        func.coalesce(func.sum(TokenUsage.tokens_in), 0),
+        func.coalesce(func.sum(TokenUsage.tokens_out), 0),
+    ).one()
+    tokens_in_total = int(token_totals[0] or 0)
+    tokens_out_total = int(token_totals[1] or 0)
+    total_tokens = tokens_in_total + tokens_out_total
+    rows = query.order_by(TokenUsage.created_at.desc(), TokenUsage.id.desc()).limit(limit).all()
     sources = _resolve_usage_sources(session, user.id, rows)
     projects = _project_map(session, user, rows)
     items = []
     for row in rows:
-        source, points = sources[row.id]
+        source, points, origin = sources[row.id]
         project_id, project_name, objective = projects.get(row.scan_id or "", (None, "", ""))
-        items.append(_record_out(row, project_id, project_name, objective, source, points))
+        items.append(
+            _record_out(row, project_id, project_name, objective, source, points, origin)
+        )
+    today = _local_today()
+    if start_date is None:
+        earliest = query.with_entities(func.min(TokenUsage.created_at)).scalar()
+        period_start = _local_date(earliest).isoformat() if earliest else today.isoformat()
+    else:
+        period_start = start_date.isoformat()
+    period_end = (end_date + timedelta(days=1) if end_date is not None else today + timedelta(days=1))
     return UsageRecordsOut(
-        total=int(total),
+        total=total,
         total_tokens=int(total_tokens),
         items=items,
+        period_start=period_start,
+        period_end_exclusive=period_end.isoformat(),
+        timezone=datetime.now().astimezone().tzname() or str(LOCAL_TZ),
+        returned=len(items),
+        has_more=total > len(items),
+        tokens_in=tokens_in_total,
+        tokens_out=tokens_out_total,
     )
 
 
@@ -556,7 +578,7 @@ def export_usage(
     projects = _project_map(session, user, rows)
     lines = ["时间,项目名称,模型名称,Token 消耗,积分消耗"]
     for row in rows:
-        source, points = sources[row.id]
+        source, points, _origin = sources[row.id]
         _, project_name, objective = projects.get(row.scan_id or "", (None, "", ""))
         tokens_value = "-" if source == MODEL_SOURCE_BUILTIN else str(
             int(row.tokens_in or 0) + int(row.tokens_out or 0)
@@ -582,4 +604,78 @@ def export_usage(
         content=content,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="token-usage.csv"'},
+    )
+
+
+@router.get("/export/reconcile")
+def export_usage_reconcile(
+    range_key: str = Query(default="7d", alias="range", pattern="^(today|7d|30d|all|custom)$"),
+    start: Optional[str] = Query(default=None),
+    end: Optional[str] = Query(default=None),
+    limit: int = Query(default=50000, ge=1, le=100000),
+    session: Session = Depends(get_db),
+    user: User = Depends(current_user),
+) -> Response:
+    """受权限保护的个人用量对账导出：不含项目正文、提示文本、报告或密钥。"""
+    _ensure_backfill(session, user)
+    query, start_date, end_date = _filtered_query(session, user, range_key, start, end)
+    total = int(query.count())
+    rows = query.order_by(TokenUsage.created_at.desc(), TokenUsage.id.desc()).limit(limit).all()
+    sources = _resolve_usage_sources(session, user.id, rows)
+    today = _local_today()
+    if start_date is None:
+        earliest = query.with_entities(func.min(TokenUsage.created_at)).scalar()
+        period_start = _local_date(earliest).isoformat() if earliest else today.isoformat()
+    else:
+        period_start = start_date.isoformat()
+    period_end = (end_date + timedelta(days=1) if end_date is not None else today + timedelta(days=1))
+    tz_name = datetime.now().astimezone().tzname() or str(LOCAL_TZ)
+    complete = total <= len(rows)
+    lines = [
+        "记录ID,时间,类别,模型,输入Token,输出Token,合计Token,来源,来源可信度,计量状态,积分消耗,操作类型,期间开始,期间结束(不含),时区,导出完整,期间总记录数"
+    ]
+    for row in rows:
+        source, points, origin = sources[row.id]
+        metering_status = "registered" if origin == "recorded" else "pending"
+        time_text = (
+            row.created_at.replace(tzinfo=timezone.utc)
+            .astimezone(LOCAL_TZ)
+            .strftime("%Y-%m-%d %H:%M:%S")
+            if row.created_at
+            else ""
+        )
+        lines.append(
+            ",".join(
+                [
+                    _csv_cell(row.id),
+                    _csv_cell(time_text),
+                    _csv_cell(row.kind or ""),
+                    _csv_cell(row.model or ""),
+                    str(int(row.tokens_in or 0)),
+                    str(int(row.tokens_out or 0)),
+                    str(int(row.tokens_in or 0) + int(row.tokens_out or 0)),
+                    _csv_cell(source),
+                    _csv_cell(origin),
+                    _csv_cell(metering_status),
+                    "{:.2f}".format(points or 0),
+                    _csv_cell(""),
+                    _csv_cell(period_start),
+                    _csv_cell(period_end.isoformat()),
+                    _csv_cell(tz_name),
+                    "true" if complete else "false",
+                    str(total),
+                ]
+            )
+        )
+    content = "\ufeff" + "\r\n".join(lines)
+    filename = "token-usage-reconcile{}.csv".format("" if complete else "-partial")
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="{}"'.format(filename),
+            "X-Export-Complete": "true" if complete else "false",
+            "X-Export-Total": str(total),
+            "X-Export-Returned": str(len(rows)),
+        },
     )

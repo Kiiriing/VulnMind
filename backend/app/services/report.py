@@ -71,7 +71,11 @@ def render_report(
     lines.append("## 问题清单")
     lines.append("")
     if not findings:
-        lines.append("在已完成检查的范围内未发现问题。这不代表目标不存在漏洞，请参考覆盖范围与局限说明。")
+        completed_steps = coverage.get("明确完成步骤")
+        if coverage.get("结论限制") and completed_steps == 0:
+            lines.append("没有步骤形成可判定结果，当前结果不足以判断目标是否存在问题。")
+        else:
+            lines.append("在已完成检查的范围内未发现问题。这不代表目标不存在漏洞，请参考覆盖范围与局限说明。")
         lines.append("")
     else:
         lines.append("| # | 风险 | 问题 | 位置 | 证据核验 |")
@@ -131,12 +135,25 @@ def render_report(
     else:
         lines.append("| 步骤 | 工具 | 结果 | 耗时 |")
         lines.append("| --- | --- | --- | --- |")
+        status_labels = {
+            "completed": "已完成",
+            "unavailable": "未启动/资源不可用",
+            "invalid_arguments": "调用参数不兼容",
+            "indeterminate": "无法判定",
+            "failed": "执行失败",
+            "timeout": "执行超时",
+            "cancelled": "已取消",
+            "pending": "待核对",
+            "unknown": "待核对",
+        }
         for step in steps:
+            raw_status = step.get("status") or ""
+            status_text = status_labels.get(raw_status, raw_status or "待核对")
             lines.append(
                 "| {} | {} | {} | {} ms |".format(
                     step.get("seq", ""),
                     step.get("tool", ""),
-                    "成功" if step.get("status") == "completed" else step.get("status", ""),
+                    status_text,
                     step.get("duration_ms", 0),
                 )
             )

@@ -378,12 +378,22 @@ class UsageRecordOut(BaseModel):
     objective: str = ""
     source: str = "personal"
     points_cost: int = 0
+    source_origin: str = "recorded"
+    metering_status: str = "registered"
+    operation_type: str = ""
 
 
 class UsageRecordsOut(BaseModel):
     total: int
     total_tokens: int
     items: List[UsageRecordOut] = []
+    period_start: str = ""
+    period_end_exclusive: str = ""
+    timezone: str = ""
+    returned: int = 0
+    has_more: bool = False
+    tokens_in: int = 0
+    tokens_out: int = 0
 
 
 class AccountPreferencesOut(BaseModel):

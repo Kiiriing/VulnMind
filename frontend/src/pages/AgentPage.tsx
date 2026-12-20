@@ -624,6 +624,10 @@ export default function AgentPage() {
         return current;
       }
       if (data.status === "completed") {
+        const coverage = (data.coverage ?? {}) as Record<string, unknown>;
+        const totalSteps = Number(coverage["步骤总数"] ?? 0);
+        const completedSteps = Number(coverage["明确完成步骤"] ?? 0);
+        const undetermined = totalSteps > 0 && completedSteps === 0;
         return [
           ...current,
           {
@@ -633,10 +637,14 @@ export default function AgentPage() {
             scanId: data.id,
             findingCount: data.finding_count,
             summary: data.summary || "",
-            text: t("agent.done.summary", {
-              count: data.finding_count,
-              summary: data.summary ? `\n\n${data.summary}` : "",
-            }),
+            text: undetermined
+              ? t("agent.done.indeterminate", {
+                  summary: data.summary ? `\n\n${data.summary}` : "",
+                })
+              : t("agent.done.summary", {
+                  count: data.finding_count,
+                  summary: data.summary ? `\n\n${data.summary}` : "",
+                }),
           },
         ];
       }

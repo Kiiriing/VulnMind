@@ -366,13 +366,15 @@ export function ActivityTimeline({
     );
   }
 
-  const status = scan?.status ?? fallbackStatus ?? "completed";
+  const status = scan?.status ?? fallbackStatus ?? "unknown";
   const statusLabel =
-    status === "failed"
-      ? t("agent.activity.failed")
-      : status === "cancelled"
-        ? t("agent.activity.cancelled")
-        : t("agent.activity.done");
+    status === "unknown"
+      ? t("agent.activity.sync_pending")
+      : status === "failed"
+        ? t("agent.activity.failed")
+        : status === "cancelled"
+          ? t("agent.activity.cancelled")
+          : t("agent.activity.done");
 
   const segments: string[] = [];
   if (stats.toolCount > 0) {
@@ -393,6 +395,10 @@ export function ActivityTimeline({
     );
   }
   if (duration !== null) segments.push(formatSeconds(duration, language));
+  const unfinished = stats.rows.reduce((sum, row) => sum + row.failedCount, 0);
+  if (unfinished > 0) {
+    segments.push(t("agent.activity.unfinished_count", { count: unfinished }));
+  }
 
   return (
     <section className={`aw-activity aw-activity--terminal aw-activity--${status}`}>

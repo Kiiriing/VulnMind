@@ -1,11 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../../api/client";
+import type { ScanStep } from "../../api/types";
 import { useAccount } from "../../lib/account";
 import { shortId } from "../../lib/format";
+import { normalizeStepState } from "../../lib/agent/model";
 
-const TERMINAL_PROMPT = "agent@sandbox:~$";
+const TERMINAL_PROMPT = "agent@sandbox:~$ ";
+const STREAM_LIMIT = 40;
 
 interface TerminalDrawerProps {
   open: boolean;
@@ -14,9 +17,31 @@ interface TerminalDrawerProps {
   toolLabels: Record<string, string>;
 }
 
+async function copyPlainText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function TerminalDrawer({ open, scanId, onClose, toolLabels }: TerminalDrawerProps) {
   const { t } = useAccount();
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const [expandedStreams, setExpandedStreams] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState("");
 
   const query = useQuery({
     queryKey: ["scan", scanId ?? "none"],
@@ -46,11 +71,95 @@ export function TerminalDrawer({ open, scanId, onClose, toolLabels }: TerminalDr
     };
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open) {
+      setExpandedStreams({});
+      setCopiedKey("");
+    }
+  }, [open, scanId]);
+
   if (!open) return null;
 
   const scan = query.data;
   const steps = scan?.steps ?? [];
   const forbidden = query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+
+  const stateLabel = (step: ScanStep) =>
+    t(`agent.terminal.status.${normalizeStepState(step)}`);
+  const exitText = (step: ScanStep) =>
+    typeof step.exit_code === "number" && Number.isInteger(step.exit_code)
+      ? String(step.exit_code)
+      : t("agent.terminal.not_recorded");
+  const durationText = (step: ScanStep) =>
+    typeof step.duration_ms === "number" && Number.isFinite(step.duration_ms) && step.duration_ms >= 0
+      ? `${step.duration_ms} ms`
+      : t("agent.terminal.not_recorded");
+  const toolLabel = (step: ScanStep) => toolLabels[step.tool] || step.tool || "—";
+  const metaText = (step: ScanStep) =>
+    [
+      stateLabel(step),
+      t("agent.terminal.exit_code", { code: exitText(step) }),
+      t("agent.terminal.duration", { duration: durationText(step) }),
+      toolLabel(step),
+    ].join(" · ");
+  const diagnosticLine = (step: ScanStep) =>
+    `#${step.seq} · ${toolLabel(step)} · ${metaText(step)}`;
+
+  const flashCopied = (key: string) => {
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((current) => (current === key ? "" : current)), 2000);
+  };
+
+  const copyDiagnostic = async () => {
+    const text = steps
+      .map(
+        (step) =>
+          `步骤 ${step.seq} · ${toolLabel(step)} · ${stateLabel(step)} · ${t("agent.terminal.exit_code", {
+            code: exitText(step),
+          })} · ${t("agent.terminal.duration", { duration: durationText(step) })}`,
+      )
+      .join("\n");
+    const ok = await copyPlainText(text);
+    flashCopied(ok ? "all" : "failed");
+  };
+
+  const renderStream = (step: ScanStep, kind: "stdout" | "stderr", value: string) => {
+    if (!value) return null;
+    const key = `${step.id}:${kind}`;
+    const expanded = Boolean(expandedStreams[key]);
+    const lines = value.split("\n");
+    const truncated = lines.length > STREAM_LIMIT;
+    const shown = expanded || !truncated ? value : lines.slice(-STREAM_LIMIT).join("\n");
+    const label = kind === "stdout" ? t("agent.terminal.stdout") : t("agent.terminal.stderr");
+    return (
+      <div className="aw-term-stream">
+        <div className="aw-term-stream-head">
+          <span>{label}</span>
+          {truncated ? (
+            <button
+              type="button"
+              className="aw-inline-btn"
+              aria-expanded={expanded}
+              onClick={() =>
+                setExpandedStreams((current) => ({ ...current, [key]: !current[key] }))
+              }
+            >
+              {expanded ? t("agent.terminal.collapse") : t("agent.terminal.show_all")}
+            </button>
+          ) : null}
+        </div>
+        {truncated ? (
+          <div className="aw-term-trunc">
+            {t("agent.terminal.truncated_notice", {
+              shown: expanded ? lines.length : STREAM_LIMIT,
+              total: lines.length,
+            })}
+          </div>
+        ) : null}
+        <pre className={`aw-term-out${kind === "stderr" ? " aw-term-err" : ""}`}>{shown}</pre>
+      </div>
+    );
+  };
 
   return createPortal(
     <div
@@ -114,6 +223,18 @@ export function TerminalDrawer({ open, scanId, onClose, toolLabels }: TerminalDr
                 <span>{scan?.target_url || shortId(scanId)}</span>
                 <span>mode {scan?.mode ?? "-"}</span>
                 <span>status {scan?.status ?? "-"}</span>
+                <button
+                  type="button"
+                  className="aw-inline-btn aw-term-copy"
+                  aria-label={t("agent.terminal.copy_diag_aria")}
+                  onClick={() => void copyDiagnostic()}
+                >
+                  {copiedKey === "all"
+                    ? t("agent.terminal.copy_done")
+                    : copiedKey === "failed"
+                      ? t("agent.terminal.copy_failed")
+                      : t("agent.terminal.copy_diag")}
+                </button>
               </div>
               {steps.map((step) => (
                 <div key={step.id} className="aw-term-step">
@@ -121,18 +242,18 @@ export function TerminalDrawer({ open, scanId, onClose, toolLabels }: TerminalDr
                     <span className="aw-term-prompt">{TERMINAL_PROMPT}</span>
                     <span>{step.command || `builtin:${step.tool}`}</span>
                   </div>
-                  {step.output ? (
-                    <pre className="aw-term-out">{step.output.split("\n").slice(-40).join("\n")}</pre>
-                  ) : null}
-                  {!step.output && step.stderr ? (
-                    <pre className="aw-term-out aw-term-err">{step.stderr.split("\n").slice(-40).join("\n")}</pre>
+                  {renderStream(step, "stdout", step.output)}
+                  {renderStream(step, "stderr", step.stderr)}
+                  {!step.output && !step.stderr ? (
+                    <pre className="aw-term-out aw-term-out--empty">{t("agent.terminal.empty_output")}</pre>
                   ) : null}
                   <div className="aw-term-line aw-term-meta">
-                    <span className={step.exit_code === 0 ? "aw-term-ok" : "aw-term-bad"}>
-                      {step.exit_code === 0 ? "✓" : "✕"} exit {step.exit_code ?? "-"}
+                    <span
+                      className={`aw-term-meta-text aw-term-meta-text--${normalizeStepState(step)}`}
+                      title={diagnosticLine(step)}
+                    >
+                      {metaText(step)}
                     </span>
-                    <span>{step.duration_ms}ms</span>
-                    <span>{toolLabels[step.tool] || step.tool}</span>
                   </div>
                 </div>
               ))}

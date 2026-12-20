@@ -2475,7 +2475,9 @@ html[data-theme="light"] .aw-composer {
 .aw-term-cmd {
   color: var(--text);
   font-weight: 500;
+  gap: 0;
   word-break: break-word;
+  flex-wrap: wrap;
 }
 
 .aw-term-prompt {
@@ -2510,6 +2512,59 @@ html[data-theme="light"] .aw-composer {
 
 .aw-term-bad {
   color: var(--danger);
+}
+
+.aw-term-meta-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aw-term-meta-text--completed {
+  color: var(--success);
+}
+
+.aw-term-meta-text--failed,
+.aw-term-meta-text--timeout,
+.aw-term-meta-text--unavailable,
+.aw-term-meta-text--invalid_arguments {
+  color: var(--danger);
+}
+
+.aw-term-meta-text--indeterminate,
+.aw-term-meta-text--pending,
+.aw-term-meta-text--cancelled,
+.aw-term-meta-text--running,
+.aw-term-meta-text--queued {
+  color: var(--warning, var(--muted));
+}
+
+.aw-term-stream {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.aw-term-stream-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.aw-term-trunc {
+  font-size: 11px;
+  color: var(--warning, var(--muted));
+}
+
+.aw-term-out--empty {
+  color: var(--muted);
+}
+
+.aw-term-copy {
+  margin-left: auto;
 }
 
 /* ================================================================ 动画 */

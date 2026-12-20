@@ -525,12 +525,22 @@ export interface UsageRecord {
   objective?: string;
   source?: string;
   points_cost?: number;
+  source_origin?: string;
+  metering_status?: string;
+  operation_type?: string;
 }
 
 export interface UsageRecords {
   total: number;
   total_tokens: number;
   items: UsageRecord[];
+  period_start?: string;
+  period_end_exclusive?: string;
+  timezone?: string;
+  returned?: number;
+  has_more?: boolean;
+  tokens_in?: number;
+  tokens_out?: number;
 }
 
 export interface HealthInfo {

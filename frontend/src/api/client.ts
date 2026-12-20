@@ -265,6 +265,15 @@ export const api = {
       if (params.end) query.set("end", params.end);
       return `/api/usage/export?${query.toString()}`;
     },
+    reconcileExportUrl: (
+      params: { range?: string; start?: string; end?: string } = {},
+    ) => {
+      const query = new URLSearchParams();
+      query.set("range", params.range ?? "7d");
+      if (params.start) query.set("start", params.start);
+      if (params.end) query.set("end", params.end);
+      return `/api/usage/export/reconcile?${query.toString()}`;
+    },
   },
 
   account: {

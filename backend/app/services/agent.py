@@ -583,7 +583,7 @@ class ScanRunner:
             timeout=spec.timeout,
             scan_key=self.scan_id,
         )
-        status = "completed" if result.available and not result.timed_out else "unavailable" if not result.available else "timeout"
+        status, detail = _classify_tool_result(spec.name, result)
         record = ScanStep(
             scan_id=self.scan_id,
             seq=step,
@@ -600,28 +600,38 @@ class ScanRunner:
         self.session.commit()
         self.tools_run.append(spec.name)
 
-        if not result.available:
-            note = result.note or "工具不可用"
-            self._emit("warning", "{} 不可用：{}".format(spec.display_name, note), {"tool": spec.name})
-            return "[{}] 工具不可用：{}".format(spec.name, note)
-
-        summary = "退出码 {}，耗时 {} ms".format(result.exit_code, result.duration_ms)
-        self._emit(
-            "tool",
-            "{}：{}".format(spec.display_name, summary),
-            {"tool": spec.name, "exit_code": result.exit_code, "duration_ms": result.duration_ms},
+        status_label = TOOL_STATUS_LABELS.get(status, status)
+        summary = "状态 {} · 退出码 {} · 耗时 {} ms".format(
+            status_label, result.exit_code if result.exit_code is not None else "未记录", result.duration_ms
         )
+        if status == "completed":
+            self._emit(
+                "tool",
+                "{}：{}".format(spec.display_name, summary),
+                {"tool": spec.name, "status": status, "exit_code": result.exit_code, "duration_ms": result.duration_ms},
+            )
+        else:
+            self._emit(
+                "warning",
+                "{} {}：{}".format(spec.display_name, status_label, detail),
+                {"tool": spec.name, "status": status, "exit_code": result.exit_code},
+            )
         body = (result.stdout or "").strip()
         if not body and result.stderr:
             body = result.stderr.strip()
         if not body:
             body = "（没有输出）"
+        note = ""
+        if status != "completed":
+            note = "\n注意：本步骤未形成可判定结果（{}）。不得计为已完成，也不得据此排除风险。".format(detail)
+        elif body == "（没有输出）":
+            note = "\n注意：工具输出为空不代表目标安全。"
         return "[{} · 步骤 {} · {}]\n{}\n{}".format(
             spec.name,
             step,
             summary,
             _trim_observation(body),
-            "\n注意：工具输出为空不代表目标安全。" if body == "（没有输出）" else "",
+            note,
         )
 
     def _run_builtin(self, spec: ToolSpec, args: Dict[str, Any]) -> str:
@@ -819,12 +829,20 @@ class ScanRunner:
                 "seq": step.seq,
                 "tool": step.tool,
                 "status": step.status,
+                "exit_code": step.exit_code,
                 "duration_ms": step.duration_ms,
             }
             for step in steps
         ]
+        scope_note = coverage.get("结论限制") or ""
+        base_summary = self.finish_summary or scan.summary or ""
+        if scope_note and scope_note not in base_summary:
+            combined_summary = (base_summary + "\n\n" if base_summary else "") + scope_note
+        else:
+            combined_summary = base_summary
         scan.coverage = coverage
-        scan.summary = self.finish_summary or scan.summary
+        scan.summary = combined_summary
+        self.finish_summary = combined_summary
         if error:
             scan.error = error
             scan.stopped_reason = scan.stopped_reason or error
@@ -870,13 +888,43 @@ class ScanRunner:
 
     def _coverage(self, findings: List[Finding]) -> Dict[str, Any]:
         verified = sum(1 for item in findings if item.verified)
+        statuses = [
+            row[0]
+            for row in self.session.query(ScanStep.status)
+            .filter(ScanStep.scan_id == self.scan_id)
+            .all()
+        ]
+        completed = sum(1 for item in statuses if item in ("completed", "done", "success"))
+        cancelled = sum(1 for item in statuses if item == "cancelled")
+        indeterminate = sum(1 for item in statuses if item == "indeterminate")
+        unfinished = sum(
+            1
+            for item in statuses
+            if item
+            in ("failed", "error", "timeout", "unavailable", "invalid_arguments", "rejected")
+        )
+        pending_check = max(0, len(statuses) - completed - cancelled - indeterminate - unfinished)
+        if statuses and completed == 0:
+            scope_note = "所有工具步骤均未形成明确完成结果，当前结果不足以判断是否存在问题。"
+        elif unfinished or indeterminate or pending_check:
+            scope_note = "部分工具步骤未完成或无法判定，结论仅覆盖明确完成的步骤。"
+        else:
+            scope_note = ""
         coverage: Dict[str, Any] = {
             "问题总数": len(findings),
             "已核验证据": verified,
             "待确认问题": len(findings) - verified,
             "工具调用": len(self.tools_run),
             "工具清单": sorted(set(self.tools_run))[:20],
+            "步骤总数": len(statuses),
+            "明确完成步骤": completed,
+            "未完成步骤": unfinished,
+            "取消步骤": cancelled,
+            "无法判定步骤": indeterminate,
+            "待核对步骤": pending_check,
         }
+        if scope_note:
+            coverage["结论限制"] = scope_note
         if self.scan and self.scan.mode == "web":
             snapshot = self.snapshot or {}
             coverage.update(
@@ -947,6 +995,64 @@ def _trim_observation(text: str) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 1500] + "\n…（中间省略）…\n" + text[-1500:]
+
+
+TOOL_STATUS_LABELS = {
+    "completed": "已完成",
+    "unavailable": "未启动/资源不可用",
+    "invalid_arguments": "调用参数不兼容",
+    "indeterminate": "无法判定",
+    "failed": "执行失败",
+    "timeout": "执行超时",
+    "cancelled": "已取消",
+    "pending": "待核对",
+    "unknown": "待核对",
+}
+
+
+def _classify_tool_result(tool: str, result: Any) -> Tuple[str, str]:
+    """根据退出码与原始输出归类步骤状态，避免将未完成步骤算作通过。"""
+    combined = "{}\n{}".format(result.stderr or "", result.stdout or "").lower()
+    if not result.available:
+        return "unavailable", result.note or "工具不可用"
+    if result.timed_out:
+        return "timeout", result.note or "工具执行超时"
+    if (
+        result.exit_code == 127
+        or "executable file not found in $path" in combined
+        or "oci runtime create failed" in combined
+    ):
+        return "unavailable", "进程未启动：沙箱内缺少可执行程序或容器启动失败"
+    if any(
+        marker in combined
+        for marker in (
+            "no such option",
+            "unrecognized arguments",
+            "unknown flag",
+            "flag provided but not defined",
+            "invalid option",
+        )
+    ):
+        return "invalid_arguments", "调用参数不兼容：工具拒绝了传入选项"
+    if tool == "nuclei" and ("no templates provided for scan" in combined or "no templates" in combined):
+        return "unavailable", "运行资源不可用：未找到可用模板"
+    if tool == "gobuster_dir" and (
+        "matches the provided options for non existing urls" in combined
+        or "the server returns a status code that matches" in combined
+    ):
+        detail_line = next(
+            (
+                line.strip()
+                for line in combined.splitlines()
+                if "status code" in line or "length" in line
+            ),
+            "",
+        )
+        suffix = "（{}）".format(detail_line[:180]) if detail_line else ""
+        return "indeterminate", "结果无法判定：随机不存在路径返回了相似响应{}".format(suffix)
+    if result.exit_code not in (None, 0):
+        return "failed", "执行失败：退出码 {}".format(result.exit_code)
+    return "completed", ""
 
 
 def _finding_dict(finding: Finding) -> Dict[str, Any]:
