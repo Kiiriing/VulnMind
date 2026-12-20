@@ -447,6 +447,51 @@ export function removeSessionFromStore(id: string): RemoveSessionResult {
   return { ok: true, wasCurrent };
 }
 
+type RemoveSessionsByScanResult = {
+  ok: boolean;
+  removedIds: string[];
+};
+
+/** 服务端任务删除后，同步移除绑定了该任务的本地历史对话，避免留下无法清理的孤立会话。 */
+export function removeSessionsForScan(scanId: string): RemoveSessionsByScanResult {
+  if (!scanId) return { ok: true, removedIds: [] };
+  const store = readAgentStore();
+  if (!store) return { ok: true, removedIds: [] };
+  const matched = store.sessions.filter((session) => {
+    if (session.snapshot.activeScanId === scanId) return true;
+    if (session.snapshot.activeScanId) return false;
+    // 兼容旧快照：当前任务指针缺失时，仅在对话只引用这一个任务的情况下移除。
+    const referenced = new Set<string>();
+    for (const message of session.snapshot.messages) {
+      if (message.scanId) referenced.add(message.scanId);
+    }
+    return referenced.size === 1 && referenced.has(scanId);
+  });
+  if (!matched.length) return { ok: true, removedIds: [] };
+  const removedIds = new Set(matched.map((session) => session.id));
+  const wasCurrent = removedIds.has(store.currentId);
+  const next: AgentStore = {
+    currentId: wasCurrent ? "" : store.currentId,
+    sessions: store.sessions.filter((session) => !removedIds.has(session.id)),
+    revision: (store.revision ?? 0) + 1,
+  };
+  if (!writeAgentStore(next)) return { ok: false, removedIds: [] };
+  const live = readAgentSnapshot();
+  if (live && ((live.sessionId && removedIds.has(live.sessionId)) || (!live.sessionId && wasCurrent))) {
+    clearAgentSnapshot();
+  }
+  notifyAgentSessions();
+  return { ok: true, removedIds: Array.from(removedIds) };
+}
+
+/** 关联任务已被删除时清除会话里的失效任务指针，保留其余对话内容。 */
+export function clearSessionActiveScan(id: string, scanId: string): SessionMutationResult {
+  return updateSessionInStore(id, (session) => {
+    if (session.snapshot.activeScanId !== scanId) return session;
+    return { ...session, snapshot: { ...session.snapshot, activeScanId: null } };
+  });
+}
+
 /** 只有新增消息或新的最终回复才推进活动时间，改名、置顶、配置变更与恢复不改变顺序。 */
 export function messagesActivitySignature(messages: Message[]): string {
   const last = messages[messages.length - 1];

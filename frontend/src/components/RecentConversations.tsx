@@ -10,13 +10,14 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { useAuth, useToast } from "../lib/context";
 import { useAccount } from "../lib/account";
 import { isTerminalStatus } from "../lib/agent/model";
 import {
   AGENT_SESSIONS_EVENT,
   SESSION_NAME_MAX,
+  clearSessionActiveScan,
   commitAgentStore,
   countGraphemes,
   isBlankSession,
@@ -683,8 +684,18 @@ export function RecentConversations({
             setDeleteBlockReason("");
           }
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (deleteCheckSeq.current !== seq) return;
+          if (error instanceof ApiError && error.status === 404) {
+            // 关联任务已被删除：清理本地任务引用并允许删除对话，不能永久卡在“状态未知”。
+            clearSessionActiveScan(latest.id, scanId);
+            setDeleteTarget((current) =>
+              current && current.id === latest.id ? { ...current, activeScanId: null } : current,
+            );
+            setDeleteCheck("idle");
+            setDeleteBlockReason("");
+            return;
+          }
           setDeleteCheck("unknown");
           setDeleteBlockReason(t("nav.recent.delete_status_unknown"));
         });

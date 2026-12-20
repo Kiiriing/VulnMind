@@ -7,6 +7,7 @@ import { EmptyState, PageHeader } from "../components/PageHeader";
 import { Modal, ScanStatusChip } from "../components/ui";
 import { useToast } from "../lib/context";
 import { useAccount } from "../lib/account";
+import { removeSessionsForScan } from "../lib/agent/session";
 import { formatDateTime, scanStatusLabel, shortId, truncate } from "../lib/format";
 
 export default function ScansPage() {
@@ -38,10 +39,12 @@ export default function ScansPage() {
 
   const remove = useMutation({
     mutationFn: (id: string) => api.scans.remove(id),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
+      removeSessionsForScan(id);
       toast.push(t("scans.toast_deleted"), "success");
       setDeleteTarget(null);
       queryClient.invalidateQueries({ queryKey: ["scans"] });
+      queryClient.invalidateQueries({ queryKey: ["scan", id] });
       queryClient.invalidateQueries({ queryKey: ["overview"] });
       queryClient.invalidateQueries({ queryKey: ["findings"] });
       queryClient.invalidateQueries({ queryKey: ["patches"] });
