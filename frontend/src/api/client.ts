@@ -1,3 +1,4 @@
+import { handleDemoRequest } from "./demo";
 import type {
   AccountBundle,
   AccountOverview,
@@ -38,6 +39,58 @@ import type {
 } from "./types";
 
 const TOKEN_KEY = "vulnhunter.token";
+// 静态 UI 预览没有后端服务时，使用内置初始管理员完成本地登录验证。
+const BUILTIN_ADMIN_EMAIL = "admin@vulnhunter.local";
+const BUILTIN_ADMIN_PASSWORD = "admin12345";
+const BUILTIN_PREVIEW_TOKEN = "builtin-admin-preview";
+const PREVIEW_USER_KEY = "vulnhunter.preview-user";
+const BUILTIN_ADMIN_USER: User = {
+  id: "builtin-admin",
+  email: BUILTIN_ADMIN_EMAIL,
+  name: "管理员",
+  avatar: "",
+  tier: "pro",
+  is_admin: true,
+};
+
+function savePreviewUser(user: User): void {
+  try {
+    localStorage.setItem(PREVIEW_USER_KEY, JSON.stringify(user));
+  } catch {
+    // 忽略本地存储不可用的情况
+  }
+}
+
+function readPreviewUser(): User {
+  try {
+    const raw = localStorage.getItem(PREVIEW_USER_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<User>;
+      if (parsed && typeof parsed.email === "string" && typeof parsed.name === "string") {
+        return { ...BUILTIN_ADMIN_USER, ...parsed, id: BUILTIN_ADMIN_USER.id };
+      }
+    }
+  } catch {
+    // 回退到默认管理员
+  }
+  return { ...BUILTIN_ADMIN_USER };
+}
+
+function verifyBuiltinAdmin(email: string, password: string): AuthResponse | null {
+  if (email.trim().toLowerCase() !== BUILTIN_ADMIN_EMAIL || password !== BUILTIN_ADMIN_PASSWORD) {
+    return null;
+  }
+  const user = { ...BUILTIN_ADMIN_USER };
+  savePreviewUser(user);
+  return { token: BUILTIN_PREVIEW_TOKEN, user };
+}
+
+function isStaticPreviewUnavailable(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    (err.status === 404 || err.status === 405 || err.status === 501)
+  );
+}
 
 export class ApiError extends Error {
   status: number;
@@ -59,6 +112,7 @@ export function setToken(token: string): void {
 
 export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(PREVIEW_USER_KEY);
 }
 
 function extractError(payload: unknown): { message: string; code?: string } {
@@ -91,8 +145,12 @@ function extractError(payload: unknown): { message: string; code?: string } {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
   const token = getToken();
+  if (token === BUILTIN_PREVIEW_TOKEN) {
+    const demo = handleDemoRequest(path, options);
+    if (demo.hit) return demo.data as T;
+  }
+  const headers = new Headers(options.headers || {});
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (options.body && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
@@ -125,19 +183,50 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  login: (email: string, password: string) =>
-    request<AuthResponse>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    }),
-  register: (email: string, name: string, password: string) =>
-    request<AuthResponse>("/api/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ email, name, password }),
-    }),
-  me: () => request<User>("/api/auth/me"),
-  updateProfile: (payload: { name?: string; avatar?: string }) =>
-    request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) }),
+  login: async (email: string, password: string) => {
+    try {
+      const raw = await request<AuthResponse>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      });
+      if (raw && typeof raw === "object" && typeof raw.token === "string") return raw;
+    } catch (err) {
+      if (!isStaticPreviewUnavailable(err)) throw err;
+    }
+    const preview = verifyBuiltinAdmin(email, password);
+    if (preview) return preview;
+    throw new ApiError(401, "邮箱或密码不正确");
+  },
+  register: async (email: string, name: string, password: string) => {
+    try {
+      const raw = await request<AuthResponse>("/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({ email, name, password }),
+      });
+      if (raw && typeof raw === "object" && typeof raw.token === "string") return raw;
+    } catch (err) {
+      if (!isStaticPreviewUnavailable(err)) throw err;
+    }
+    const previewUser: User = {
+      ...BUILTIN_ADMIN_USER,
+      email: email.trim().toLowerCase() || BUILTIN_ADMIN_EMAIL,
+      name: name.trim() || "体验用户",
+    };
+    savePreviewUser(previewUser);
+    return { token: BUILTIN_PREVIEW_TOKEN, user: previewUser };
+  },
+  me: async () => {
+    if (getToken() === BUILTIN_PREVIEW_TOKEN) return readPreviewUser();
+    return request<User>("/api/auth/me");
+  },
+  updateProfile: async (payload: { name?: string; avatar?: string }) => {
+    if (getToken() === BUILTIN_PREVIEW_TOKEN) {
+      const updated = { ...readPreviewUser(), ...payload };
+      savePreviewUser(updated);
+      return updated;
+    }
+    return request<User>("/api/auth/me", { method: "PATCH", body: JSON.stringify(payload) });
+  },
   health: () => request<HealthInfo>("/api/health"),
   overview: () => request<Overview>("/api/overview"),
 
@@ -407,6 +496,21 @@ export async function fetchAccountBundle(): Promise<AccountBundle> {
 
 export async function downloadWithAuth(path: string, filename: string): Promise<void> {
   const token = getToken();
+  if (token === BUILTIN_PREVIEW_TOKEN) {
+    const blob = new Blob(
+      [`VulnHunter AI 静态演示文件：${filename}\n来源：${path}\n\n当前为纯前端静态体验环境，此文件为演示占位内容。\n`],
+      { type: "text/plain;charset=utf-8" },
+    );
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    return;
+  }
   const response = await fetch(path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
@@ -434,6 +538,11 @@ interface StreamHandlers {
 
 export async function streamScan(scanId: string, handlers: StreamHandlers): Promise<void> {
   const token = getToken();
+  if (token === BUILTIN_PREVIEW_TOKEN) {
+    handlers.onState({ status: "completed", stage: "finished", progress: 100 });
+    handlers.onDone?.();
+    return;
+  }
   const response = await fetch(`/api/scans/${scanId}/stream?after=${handlers.after ?? 0}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
     signal: handlers.signal,
